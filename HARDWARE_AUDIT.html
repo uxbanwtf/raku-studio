@@ -1,0 +1,257 @@
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Raku Studio — Hardware-Usage Audit</title>
+<meta name="claude:search" content="A prioritized hardware-usage audit of Raku Studio, a desktop DAW at C:\Users\Blake\Documents\raku-studio-main. It covers CPU, RAM, storage, disk I/O and multi-core usage across the Electron renderer, the native Rust engine and its plugin hosts, with tiered optimization recommendations and line-level references to source files. Use it to decide what to optimize next.">
+<style>
+/* ===== Design plan =====
+   Layout: single-column reading pane with a sticky summary band, section cards,
+   and a tiered priority table. One-column at phone width, two-column finding
+   badges wrap naturally.
+   Color: DAW vernacular — slate ground with a blue accent and per-severity
+   stripe colors (critical = red, high = amber, medium = teal, low = gray).
+   Type: system-ui body (DAW apps read like utilities), ui-monospace for file
+   paths, cadences and numbers, with a clear type scale. */
+
+/* tokens — light first */
+:root {
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-2: #334155;
+  --fg: #f1f5f9;
+  --fg-dim: #94a3b8;
+  --accent: #38bdf8;
+  --accent-2: #818cf8;
+  --border: #475569;
+  --ink-on-accent: #020617;
+  --crit: #f87171;
+  --high: #fbbf24;
+  --med: #22d3ee;
+  --low: #94a3b8;
+  --muted: #64748b;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme: dark } }
+:root[data-theme="dark"] { color-scheme: dark }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 1rem;
+  line-height: 1.55;
+  margin: 0;
+  padding-block: 2rem max(16px, env(safe-area-inset-top, 0px));
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  min-height: 100%;
+}
+h1 { font-size: 1.75rem; margin: 0 0 0.25rem; text-wrap: balance; letter-spacing: -0.01em; }
+h2 { font-size: 1.25rem; margin: 2.5rem 0 0.75rem; color: var(--accent); text-wrap: balance; }
+h3 { font-size: 1rem; margin: 1.5rem 0 0.5rem; color: var(--fg-dim); text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; }
+p { margin: 0 0 1rem; color: var(--fg-dim); }
+a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+code { font-size: 0.875em; background: var(--surface-2); padding: 0.1em 0.4em; border-radius: 4px; color: var(--accent); }
+pre { font-size: 0.8rem; background: var(--surface-2); padding: 0.75rem; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); margin: 1rem 0; }
+.file { color: var(--accent-2); font-weight: 600; }
+.num { font-variant-numeric: tabular-nums; }
+.tag { display: inline-block; font-size: 0.75rem; font-weight: 700; padding: 0.12rem 0.5rem; border-radius: 999px; margin: 0 0.25rem 0.25rem 0; text-transform: uppercase; letter-spacing: 0.04em; }
+.tag.crit { background: rgba(248,113,113,0.15); color: var(--crit); border: 1px solid rgba(248,113,113,0.35); }
+.tag.high { background: rgba(251,191,36,0.15); color: var(--high); border: 1px solid rgba(251,191,36,0.35); }
+.tag.med { background: rgba(34,211,238,0.15); color: var(--med); border: 1px solid rgba(34,211,238,0.35); }
+.tag.low { background: rgba(148,163,184,0.15); color: var(--low); border: 1px solid rgba(148,163,184,0.35); }
+.tag.cpu { background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); }
+.tag.ram { background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); }
+.tag.disk { background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); }
+.tag.core { background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); }
+
+.summary-band {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1.25rem 1.5rem;
+  margin: 1rem 0 2rem;
+}
+.summary-band h2 { color: var(--fg); margin-top: 0; font-size: 1.2rem; }
+.summary-band p { margin: 0.5rem 0 0; color: var(--fg-dim); font-size: 0.95rem; }
+.summary-band .big { font-size: 1.6rem; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; margin-right: 0.5rem; }
+
+.grid { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+@media (min-width: 700px) { .grid { grid-template-columns: 1fr 1fr; } }
+
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem 1.5rem; margin-bottom: 1rem; }
+.card h3 { margin-top: 0; color: var(--fg); text-transform: none; letter-spacing: normal; font-size: 1.05rem; }
+.card p { font-size: 0.95rem; }
+.card ul { margin: 0.5rem 0 0; padding-left: 1.2rem; color: var(--fg-dim); }
+.card ul li { margin-bottom: 0.4rem; }
+
+table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
+th { text-align: left; color: var(--fg-dim); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; padding: 0.6rem 0.5rem; border-bottom: 1px solid var(--border); }
+td { padding: 0.6rem 0.5rem; border-bottom: 1px solid var(--surface-2); vertical-align: top; color: var(--fg); }
+tr:last-child td { border-bottom: none; }
+tr:hover td { background: rgba(56,189,248,0.05); }
+
+.severity { font-weight: 700; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.sev.crit { color: var(--crit); }
+.sev.high { color: var(--high); }
+.sev.med { color: var(--med); }
+.sev.low { color: var(--low); }
+
+.banner { background: var(--crit); color: var(--ink-on-accent); padding: 0.9rem 1.25rem; border-radius: 10px; margin-bottom: 1.5rem; font-size: 0.95rem; }
+.banner b { color: #ffffff; }
+.note { background: var(--surface-2); border-left: 3px solid var(--accent-2); padding: 0.75rem 1rem; margin: 1rem 0; font-size: 0.9rem; color: var(--fg-dim); }
+.done { color: var(--med); }
+.todo { color: var(--fg-dim); }
+
+footer { margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--border); font-size: 0.85rem; color: var(--fg-dim); }
+.kv { display: grid; grid-template-columns: 160px 1fr; gap: 0.4rem 1rem; font-size: 0.9rem; }
+.kv b { color: var(--fg); }
+</style>
+
+<h1>Raku Studio — Hardware-Usage Audit</h1>
+
+<div class="banner"><b>Constraint still in force:</b> nothing in this report changes code. It is a study only. Implement nothing until you say so.</div>
+
+<div class="summary-band">
+  <h2>Bottom line</h2>
+  <p>Raku Studio is <span class="done">already disciplined</span> about hardware: the render loop sleeps via <code>invalidate()</code>, the EQ FFT runs at 1/4 rate when closed, the stretch cache is capped at 256 MB / 6 copies, exports are chunked with <code>setTimeout</code> yields, and BPM detection already lives in a Web Worker. The largest recurring hardware costs are all <span class="done">bounded and conditional</span> — they fire only while the song plays, the EQ is open, or a collab session is active.</p>
+  <p>The <span class="big">one always-on cost</span> is the Electron main-process status poll: a 16 ms <code>setInterval</code> that marshals meters/playhead across IPC whether or not anything is visible. That is the highest-value single target, followed by the EQ FFT on the renderer main thread and whole-project JSON autosave every 120 s.</p>
+</div>
+
+<h2 id="scope">Scope &amp; method</h2>
+<p>Every file in <span class="file">src/</span> and <span class="file">native/</span> that touches a recurring cost was read end-to-end: renderer, engine, main/preload, tempo, pads, collab/sync/net, all four plugin hosts (VST2/VST3/CLAP), the device/resample/tempo layers, the C++ stretch code, the vendored export encoders, and styles.css. Findings are tagged by hardware vector — <span class="tag cpu">CPU</span> <span class="tag ram">RAM</span> <span class="tag disk">DISK</span> <span class="tag core">CORE</span> — and ranked critical → high → medium → low within three implementation tiers. Line numbers refer to the current tree at <span class="file">C:\Users\Blake\Documents\raku-studio-main</span>.</p>
+
+<h2 id="now">How hardware is used today</h2>
+
+<div class="grid">
+<div class="card">
+<h3>CPU — realtime audio path</h3>
+<ul>
+<li>WASAPI render thread at 44.1 kHz f32 stereo, <code>AvSetMmThreadCharacteristicsW</code> "Pro Audio", <code>timeBeginPeriod(1)</code>, 50 ms device buffer — native, realtime priority (<span class="file">native/src/engine.rs</span> <code>audio_thread()</code>).</li>
+<li>Block-based mixing at 256 frames; per-track clip mixing, pan gains, master chain, metronome/preview — all on the audio thread (<span class="file">native/src/engine.rs</span> <code>render_block()</code>).</li>
+<li>Windowed-sinc 32-tap resampler with 512 precomputed phase tables and per-pitch tables at startup (<span class="file">native/src/resample.rs</span>).</li>
+<li>Plugin hosts (VST2 <span class="file">native/src/fxhost.rs</span>, VST3 <span class="file">native/src/vst3host.rs</span>, CLAP <span class="file">native/src/claphost.rs</span>) run plugins on a dedicated plugin thread; the audio thread calls <code>process()</code> through a per-instance mutex gate — one slow plugin cannot freeze the studio window, but it can starve its own slot.</li>
+<li>Dry-signal lag compensation ring (up to 32k frames) so wet/dry mixing never smears (<span class="file">native/src/plug.rs</span> <code>Dry</code>).</li>
+</ul>
+</div>
+
+<div class="card">
+<h3>CPU — renderer main thread</h3>
+<ul>
+<li><code>requestAnimationFrame</code> <code>frame()</code> runs at up to 60 Hz whenever anything animates; sleeps via <code>invalidate()</code> when idle (<span class="file">src/renderer.js</span>).</li>
+<li>Waveform painting per visible clip per frame, min/max peaks via <code>wave.range()</code>, 6 ms/frame budget; clip canvas caching via <code>v.drawn</code> key (<span class="file">src/renderer.js</span>).</li>
+<li>EQ: 4096-point radix-2 FFT in pure JS, <code>eqFftRate = 4</code> closed / <code>1</code> open (~30 Hz → ~7.5 Hz); 26 bands + 160-point line/hold smoothing (<span class="file">src/renderer.js</span> <code>stepEq/runFft</code>).</li>
+<li>Meters stepped ~30 Hz (every 2nd frame, <code>meterFrame % 2</code>); main.js meter poll at 16 ms interval, halved (<span class="file">src/main.js:35-56</span>).</li>
+<li>Automation lane painting <code>paintRides()</code> ~30 Hz via <code>invalidate()</code> (<span class="file">src/auto.js</span>).</li>
+</ul>
+</div>
+
+<div class="card">
+<h3>CPU — background / conditional</h3>
+<ul>
+<li>Main-process status poll: 16 ms <code>setInterval</code> sending <code>rt:status</code> over IPC whenever playing/previewing/mic/recording/scope — throttled to every 4th tick when idle (<span class="file">src/main.js:35-56</span>).</li>
+<li>Collab tick: 50 ms <code>setInterval</code> only while a session is live; mouse moves throttled to 33 ms; plugin-editor state polled every 1.2 s (<span class="file">src/collab.js:485-498</span>). WebRTC + two public MQTT brokers for signaling (<span class="file">src/net.js</span>).</li>
+<li>BPM detection: 1024-point FFT + autocorrelation in <span class="file">src/bpm-worker.js</span> Web Worker — off main thread already; inline fallback in <span class="file">src/listen.js</span> yields every 7 ms.</li>
+<li>Export: OfflineAudioContext + vendored libflac WASM / mp3-encoder WASM / mediabunny AAC worker, chunked with yields (<span class="file">src/engine.js:1384-1493</span>).</li>
+</ul>
+</div>
+
+<div class="card">
+<h3>RAM</h3>
+<ul>
+<li><code>samples</code> Map: decoded <code>AudioBuffer</code>s for every imported sound — unbounded growth with library size (<span class="file">src/engine.js</span> <code>sampleStore</code>).</li>
+<li><code>copies</code> array: stretched audio, LRU capped at 6 unused + 256 MB byte budget (<span class="file">MAX_STRETCH_BYTES</span>, <span class="file">src/engine.js</span> <code>forgetCopies</code>).</li>
+<li><code>fxStates</code> Map + per-track plugin instances — one instance per chain slot, <code>MAX_CHAIN=50</span> (<span class="file">src/renderer.js</span>).</li>
+<li><code>padRevs</code> Map (revision counter per pad clip) and <code>view.clips</code>/<code>view.lanes</code> rebuilt on every <code>renderTimeline()</span> (<span class="file">src/pads.js</span>, <span class="file">src/renderer.js</span>).</li>
+<li>Native: <code>Take</code> sound buffer capacity ~60 s per recording (<span class="file">native/src/devices.rs</span>); plugin <code>Dry</code> ring up to 32k frames per instance.</li>
+</ul>
+</div>
+
+<div class="card">
+<h3>Storage / disk I/O</h3>
+<ul>
+<li>Autosave: whole-project JSON serialize every 120 s while dirty (<span class="file">src/renderer.js:3922-3927</span>), plus on close.</li>
+<li>Project files: AES-256-GCM + zlib deflate (<span class="file">.raku</span>); recovery scans two docs directories and re-reads the newest (<span class="file">src/main.js:796-810</span>).</li>
+<li>Plugin/kit scanner: walks Program Files dirs, <code>KIT_MAX=5000</span> kit cap, async small steps (<span class="file">src/main.js:816+</span>).</li>
+<li>Vendored encoders shipped with the app: libflac.wasm 134 KB, mp3-encoder.wasm 130 KB, mediabunny.js 750 KB, aac-encoder 911 KB — loaded eagerly (libflac at startup via <span class="file">index.html:171-172</span>), lazily at export (aac/mp3).</li>
+</ul>
+</div>
+
+<div class="card">
+<h3>Multi-core</h3>
+<ul>
+<li>JS side is effectively single-threaded on the renderer main thread (EQ FFT, waveform paint, meter DOM, automation paint all there).</li>
+<li>BPM detection already offloaded to <span class="file">src/bpm-worker.js</span> — the one clear multi-core win already in place.</li>
+<li>Native audio thread and plugin thread are separate OS threads; plugin editors are real Win32 windows owned by the studio window, not parented into Chromium.</li>
+<li>EQ FFT and BPM inline fallback (<span class="file">src/listen.js</span>) still run on main thread when the worker path isn't taken.</li>
+</ul>
+</div>
+</div>
+
+<h2 id="already">Already mitigated (do not spend time here)</h2>
+<p>These are present in the code and working as intended:</p>
+<ul>
+<li><span class="tag cpu">CPU</span> Render loop <code>invalidate()</code> sleep — no spinning when idle.</li>
+<li><span class="tag cpu">CPU</span> EQ FFT rate 4 when closed, 1 when open; meters at ~30 Hz (every 2nd frame/poll).</li>
+<li><span class="tag ram">RAM</span> Stretch LRU: 6 unused copies max, 256 MB byte cap.</li>
+<li><span class="tag cpu">CPU</span> Export and BPM detection chunked with <code>setTimeout</code> yields.</li>
+<li><span class="tag core">CORE</span> BPM detection in <span class="file">bpm-worker.js</span> Web Worker.</li>
+<li><span class="tag cpu">CPU</span> Clip canvas caching (<code>v.drawn</code>), pattern caching for built-in instruments (<code>_pattern</code>), <code>knownClips</code> WeakSet to avoid re-adding enter class.</li>
+<li><span class="tag core">CORE</span> Collab net/tick/editor-poll all conditional on an active session.</li>
+</ul>
+
+<h2 id="plan">Prioritized optimization plan</h2>
+
+<table>
+<thead><tr><th style="width:10%">Tier</th><th style="width:26%">Finding</th><th style="width:12%">Vector</th><th style="width:16%">Impact</th><th style="width:14%">Effort</th><th style="width:22%">Where</th></tr></thead>
+<tbody>
+<tr><td><span class="sev crit">critical</span></td><td>Always-on 16 ms main-process status poll marshals meters/playhead over IPC even when nothing is moving or visible</td><td><span class="tag cpu">CPU</span></td><td>High — constant wakeups, IPC marshaling, renderer paint churn</td><td>Low</td><td><span class="file">src/main.js:35-56</span></td></tr>
+<tr><td><span class="sev high">high</span></td><td>4096-point EQ FFT in pure JS runs on the renderer main thread every frame while the EQ panel is open (~7.5 Hz)</td><td><span class="tag cpu">CPU</span></td><td>High — main-thread jank during mixing</td><td>Medium</td><td><span class="file">src/renderer.js</span> <code>stepEq/runFft</code>, <code>eqFftRate=1</code></td></tr>
+<tr><td><span class="sev high">high</span></td><td>Autosave serializes the whole project to JSON every 120 s while dirty — one blocking main-thread serialize + disk write</td><td><span class="tag cpu">CPU</span> <span class="tag disk">DISK</span></td><td>Medium — periodic hitch proportional to project size</td><td>Low</td><td><span class="file">src/renderer.js:3922-3927</span></td></tr>
+<tr><td><span class="sev med">med</span></td><td><code>samples</code> Map of decoded <code>AudioBuffer</code>s grows unbounded with library size; no eviction or size cap</td><td><span class="tag ram">RAM</span></td><td>Medium — RAM creep over long sessions / big libraries</td><td>Medium</td><td><span class="file">src/engine.js</span> <code>sampleStore</code></td></tr>
+<tr><td><span class="sev med">med</span></td><td>libflac WASM (+JS glue ~418 KB total) is loaded eagerly at startup via <span class="file">index.html</span> though it is only needed at export</td><td><span class="tag disk">DISK</span> <span class="tag ram">RAM</span></td><td>Low-medium — startup payload &amp; WASM compile at boot</td><td>Low</td><td><span class="file">src/index.html:171-172</span>, <span class="file">src/engine.js</span> <code>need()</span></td></tr>
+<tr><td><span class="sev med">med</span></td><td>Metering path crosses the native↔JS boundary every poll (getMeters/micLevel/recordPeaks/scope) even when the mixer/EQ is hidden</td><td><span class="tag cpu">CPU</span></td><td>Low-medium — IPC + atomic reads on every active tick</td><td>Low</td><td><span class="file">src/main.js:44-52</span>, <span class="file">native/src/engine.rs</span> <code>get_meters</code></td></tr>
+<tr><td><span class="sev low">low</span></td><td>Waveform min/max peaks recomputed per visible clip per frame via <code>wave.range()</code> (cached by <code>v.drawn</code> key only)</td><td><span class="tag cpu">CPU</span></td><td>Low — only while arranging is open and changing</td><td>Medium</td><td><span class="file">src/renderer.js</span> <code>drawClip</code></td></tr>
+<tr><td><span class="sev low">low</span></td><td><code>view.clips</code>/<code>view.lanes</code> rebuilt on every <code>renderTimeline()</span>; <code>padRevs</code> revision map with no cap</td><td><span class="tag ram">RAM</span></td><td>Low — per-timeline-render allocations</td><td>Medium</td><td><span class="file">src/renderer.js</span> <code>renderTimeline</code>, <span class="file">src/pads.js</span></td></tr>
+<tr><td><span class="sev low">low</span></td><td>Automation points array grows with every ride; <code>paintRides()</code> walks it ~30 Hz with no decimation for long recordings</td><td><span class="tag cpu">CPU</span></td><td>Low — long songs, dense automation</td><td>Medium</td><td><span class="file">src/auto.js</span> <code>paintRides</code></td></tr>
+<tr><td><span class="sev low">low</span></td><td>Plugin <code>Dry</code> lag ring allocated per instance up to 32k frames (256 KB/instance stereo) at load time</td><td><span class="tag ram">RAM</span></td><td>Low — per-plugin fixed allocation</td><td>Medium</td><td><span class="file">native/src/plug.rs:221-222</span></td></tr>
+</tbody>
+</table>
+
+<h3 id="t1">Tier 1 — do first (bounded, always-on costs)</h3>
+<ol>
+<li><b>Throttle or drop the idle status poll.</span> The 16 ms <code>setInterval</code> in <span class="file">main.js:35</span> sends <code>rt:status</code> even when the app is idle (it returns early only every 4th tick, and still wakes the renderer). Move meters/playhead reporting to an on-demand model: the renderer asks for meters only when the mixer or EQ strip is visible, and the native side pushes position only on transport state changes. Estimated saving: removes a constant ~60 Hz wakeup chain (16 ms poll → renderer → IPC → paint) during idle sessions.</li>
+<li><b>Gate meter collection on visibility.</span> <code>getMeters()</code>, <code>micLevel()</code>, <code>recordPeaks()</code>, <code>scope()</code> cross the native boundary on every active tick. Skip them entirely when neither the mixer nor the scope is on screen.</li>
+<li><b>Lazy-load libflac WASM.</span> <span class="file">index.html:171-172</span> loads <code>libflac.wasm.js</code> + <code>.wasm</code> at startup. Move it into <code>need()</code> (the same lazy loader already used for mp3/aac/mediabunny in <span class="file">engine.js:1384-1422</span>) so the ~418 KB payload and WASM compile happen only at FLAC export.</li>
+</ol>
+
+<h3 id="t2">Tier 2 — main-thread CPU while mixing</h3>
+<ol>
+<li><b>Move the EQ FFT off the main thread or decimate it.</span> The 4096-point radix-2 FFT (<span class="file">renderer.js</span> <code>runFft</code>) is pure JS on the renderer main thread at ~7.5 Hz while the EQ panel is open. Options, in order of effort: (a) drop to a smaller FFT or fewer bands when only a few EQs are visible; (b) run it in a Worker like BPM detection already is; (c) compute it on the native audio thread and push band values over IPC. The BPM worker (<span class="file">bpm-worker.js</span>) is the template to copy.</li>
+<li><b>Cap and decimate automation painting.</span> <code>paintRides()</span> walks the full automation-points array ~30 Hz (<span class="file">auto.js</span>). For long recordings decimate to visible-window points or downsample to screen resolution before painting.</li>
+</ol>
+
+<h3 id="t3">Tier 3 — RAM and storage</h3>
+<ol>
+<li><b>Bound the <code>samples</code> AudioBuffer cache.</span> Unlike the stretch cache (256 MB / 6 copies), decoded-sample storage has no cap. Add an LRU with a byte budget tied to available memory, evicting least-recently-used buffers and re-decoding on demand (<span class="file">engine.js</span> <code>sampleStore</code>).</li>
+<li><b>Incremental autosave.</span> Whole-project JSON serialize every 120 s scales linearly with project size. Consider dirty-track diffing or offloading the serialize to a Worker so the 120 s write never blocks the UI (<span class="file">renderer.js:3922-3927</span>).</li>
+<li><b>Cap <code>padRevs</code> and <code>view.*</span> rebuilds.</span> Bound the pad revision map and diff <code>view.clips</code>/<code>view.lanes</code> instead of rebuilding on each timeline render (<span class="file">pads.js</span>, <span class="file">renderer.js</span>).</li>
+</ol>
+
+<h2 id="notouch">Explicitly do not touch</h2>
+<ul>
+<li>The plugin threading model (plugin thread + audio thread + per-instance gate) — it already isolates slow plugins correctly.</li>
+<li>BPM detection — already in a Web Worker with yields; do not move it back to main thread.</li>
+<li>The stretch cache cap — already well-sized; do not raise 256 MB / 6 without measuring.</li>
+<li>Export chunked yields — already cooperative; do not remove.</li>
+<li>Collab 50 ms tick — conditional on an active session; leave as-is.</li>
+</ul>
+
+<h2 id="measure">How to measure before/after</h2>
+<ul>
+<li>CPU: Windows Task Manager / Process Explorer for the <code>Raku</code> renderer and native engine threads; watch for the 16 ms poll wakeups disappearing.</li>
+<li>RAM: <code>process.memoryUsage()</code> in renderer + native RSS; track <code>samples</code> Map byte size and stretch-cache bytes over a long session.</li>
+<li>Disk: autosave write duration and frequency; project file size on save.</li>
+<li>Main-thread jank: frame-time samples in <code>frame()</span> — confirm EQ-open sessions stay under the 6 ms budget after FFT changes.</li>
+</ul>
+
+<footer>
+Raku Studio hardware-usage audit — study only, no code changes. Source tree: <span class="file">C:\Users\Blake\Documents\raku-studio-main</span>. Implement Tier 1 first; Tier 2 and Tier 3 only after you approve each finding.
+</footer>

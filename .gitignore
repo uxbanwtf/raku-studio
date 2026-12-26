@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+native/target/
+native/raku_vst.node
+native/*.dll
+native/*.pdb
+
+# Backups (local revert copies — not part of the project)
+*.bak
+backup-pre-optimizations/
+
+# Debug / test scripts
+test-rt.js
+test-vst.js
+test-scan-all.js
+scan-results.txt
+
+# Environment / secrets
+.env
+.env.local
+*.env
+
+# Windows reserved file (empty placeholder — not part of the project)
+nul
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Logs
+*.log
+npm-debug.log*

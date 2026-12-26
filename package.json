@@ -1,0 +1,51 @@
+{
+  "name": "localdaw",
+  "version": "1.0.0",
+  "description": "Local-first DAW — your projects never leave your machine.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "second": "electron . --second",
+    "dist": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.localdaw.app",
+    "productName": "Raku Studio",
+    "files": [
+      "src/**/*",
+      "native/**/*"
+    ],
+    "asarUnpack": [
+      "native/**/*.node"
+    ],
+    "win": {
+      "icon": "src/assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "src/assets/icon.ico"
+    }
+  },
+  "dependencies": {
+    "libflacjs": "^5.6.0"
+  }
+}
