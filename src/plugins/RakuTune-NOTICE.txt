@@ -1,0 +1,5 @@
+RakuTune is built with:
+- DPF - DISTRHO Plugin Framework, Copyright (C) 2012-2026 Filipe Coelho, ISC License (https://github.com/DISTRHO/DPF)
+- NanoVG, Copyright (c) 2013 Mikko Mononen, zlib License; pugl, Copyright David Robillard, ISC License
+- Work Sans and Outfit fonts, SIL Open Font License 1.1
+Keep this file with the plugin if you share or sell it.
