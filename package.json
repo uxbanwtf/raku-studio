@@ -1,6 +1,6 @@
 {
   "name": "localdaw",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local-first DAW — your projects never leave your machine.",
   "main": "src/main.js",
   "scripts": {
