@@ -98,8 +98,6 @@ struct Clap {
     state: Option<&'static clap_plugin_state>, timer: Option<&'static clap_plugin_timer_support>,
     open: AtomicBool,
     audio: Unsafe<Audio>,
-    /// true for effects (have audio in+out), false for instruments (synths)
-    is_effect: bool,
 }
 unsafe impl Send for Clap {}
 unsafe impl Sync for Clap {}
@@ -167,7 +165,7 @@ pub fn load(path: &str, instrument: bool) -> Res<Loaded> {
         let name = { let s = CStr::from_ptr((*pick).name).to_string_lossy().to_string(); if s.is_empty() { file_stem(path) } else { s } };
         Ok(Loaded {
             name, num_params: params.and_then(|e| e.count).map(|f| f(p) as i32).unwrap_or(0), has_editor: gui.is_some(), is_effect, link,
-            plug: Box::new(Clap { p, host, gui, params, lat, state, timer, open: AtomicBool::new(false), audio: Unsafe::new(audio), is_effect }),
+            plug: Box::new(Clap { p, host, gui, params, lat, state, timer, open: AtomicBool::new(false), audio: Unsafe::new(audio) }),
         })
     }
 }
@@ -325,44 +323,7 @@ impl Plugin for Clap {
         let ein = clap_input_events { ctx: std::ptr::null_mut(), size: Some(no_events), get: Some(no_event) };
         let eout = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(drop_event) };
         AUDIO.with(|x| x.set(true));
-        unsafe {
-            if let Some(f) = self.params.and_then(|e| e.flush) { f(self.p, &ein, &eout); }
-            // synths (is_effect == false) keep receiving process() calls with 0 frames
-            // while transport is stopped so they can audition sounds / respond to MIDI
-            // from their UI without the host playing; effects are skipped to save CPU
-            if !self.is_effect {
-                let a = self.audio.get();
-                let pos = transport();
-                let mut t: clap_event_transport = std::mem::zeroed();
-                t.header.size = std::mem::size_of::<clap_event_transport>() as u32;
-                t.header.type_ = CLAP_EVENT_TRANSPORT;
-                t.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
-                    | if pos.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 };
-                t.song_pos_beats = (pos.beat * CLAP_BEATTIME_FACTOR as f64) as i64;
-                t.tempo = pos.bpm;
-                t.bar_number = (pos.beat / 4.0).floor() as i32;
-                t.bar_start = t.bar_number as i64 * 4 * CLAP_BEATTIME_FACTOR;
-                t.tsig_num = 4; t.tsig_denom = 4;
-                let (np, op) = (a.in_ports.len().min(8), a.out_ports.len().min(8));
-                let mut store = [[std::ptr::null_mut::<f32>(); 64]; 16];
-                let mut bufs: [clap_audio_buffer; 16] = std::mem::zeroed();
-                for k in 0..np + op {
-                    let input = k < np;
-                    let port = if input { k } else { k - np };
-                    let ch = if input { a.in_ports[port] } else { a.out_ports[port] } as usize;
-                    let rest = if input { a.spare.silent.ptr() } else { a.spare.bin.ptr() };
-                    for c in 0..ch { store[k][c] = rest; }
-                    bufs[k].data32 = store[k].as_mut_ptr();
-                    bufs[k].channel_count = ch as u32;
-                }
-                let d = clap_process {
-                    steady_time: a.clock, frames_count: 0, transport: &t,
-                    audio_inputs: bufs.as_ptr(), audio_outputs: bufs.as_mut_ptr().add(np),
-                    audio_inputs_count: np as u32, audio_outputs_count: op as u32, in_events: &ein, out_events: &eout,
-                };
-                if let Some(f) = (*self.p).process { f(self.p, &d); }
-            }
-        }
+        unsafe { if let Some(f) = self.params.and_then(|e| e.flush) { f(self.p, &ein, &eout); } }
         AUDIO.with(|x| x.set(false));
     }
 }

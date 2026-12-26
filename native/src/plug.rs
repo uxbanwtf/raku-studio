@@ -156,7 +156,8 @@ pub const MAX_NOTES: usize = 512;
 
 /// Stereo block handed to a plugin. Pointers are 16-byte aligned, n <= MAX_BLOCK.
 /// Notes are in order of time.
-pub struct Block<'a> { pub i: [*mut f32; 2], pub o: [*mut f32; 2], pub n: usize, pub notes: &'a [Note] }
+/// `beat`: the other tracks, for a plugin that listens to them.
+pub struct Block<'a> { pub i: [*mut f32; 2], pub o: [*mut f32; 2], pub n: usize, pub notes: &'a [Note], pub beat: Option<[*mut f32; 2]> }
 
 pub trait Plugin: Send + Sync {
     // --- plugin thread ---
@@ -207,6 +208,9 @@ pub struct FxInstance {
     pub has_editor: bool,
     /// false for synths: they have no audio input, so sound passes them by
     pub is_effect: bool,
+    /// RakuTune: hears the other tracks through its second input (to find the key),
+    /// and its track is read ahead, so the voice stays in time
+    pub listens: bool,
     /// set when the plugin panicked; it is skipped from then on
     pub dead: AtomicBool,
     plug: Box<dyn Plugin>,
@@ -251,6 +255,7 @@ impl FxInstance {
             let mut b = unsafe { Block {
                 i: [bufs.in0.ptr().add(at), bufs.in1.ptr().add(at)],
                 o: [bufs.out0.ptr().add(at), bufs.out1.ptr().add(at)], n, notes: &[],
+                beat: if self.listens && bufs.has_beat { Some([bufs.beat0.ptr().add(at), bufs.beat1.ptr().add(at)]) } else { None },
             } };
             if catch_unwind(AssertUnwindSafe(|| self.plug.process(&mut b))).is_err() {
                 self.dead.store(true, Relaxed);
@@ -280,7 +285,7 @@ impl FxInstance {
         for b in [&mut bufs.in0, &mut bufs.in1, &mut bufs.out0, &mut bufs.out1] { b.slice(n).fill(0.0); }
         if self.dead.load(Relaxed) { return true; } // crashed: stays silent
         let _g = match self.gate.try_lock() { Ok(g) => g, Err(_) => return false };
-        let mut b = Block { i: [bufs.in0.ptr(), bufs.in1.ptr()], o: [bufs.out0.ptr(), bufs.out1.ptr()], n, notes: &notes[..notes.len().min(MAX_NOTES)] };
+        let mut b = Block { i: [bufs.in0.ptr(), bufs.in1.ptr()], o: [bufs.out0.ptr(), bufs.out1.ptr()], n, notes: &notes[..notes.len().min(MAX_NOTES)], beat: None };
         if catch_unwind(AssertUnwindSafe(|| self.plug.process(&mut b))).is_err() {
             self.dead.store(true, Relaxed);
             for b in [&mut bufs.out0, &mut bufs.out1] { b.slice(n).fill(0.0); }
@@ -289,6 +294,8 @@ impl FxInstance {
         for b in [&mut bufs.out0, &mut bufs.out1] { for v in b.slice(n) { if !v.is_finite() { *v = 0.0; } } }
         true
     }
+    /// how far its track has to be read ahead
+    pub fn ahead(&self) -> i64 { if self.listens && !self.dead.load(Relaxed) { self.lag.load(Relaxed) as i64 } else { 0 } }
     pub fn idle_audio(&self) {
         if self.dead.load(Relaxed) { return; }
         if let Ok(_g) = self.gate.try_lock() { self.plug.idle_audio(); }
@@ -653,6 +660,7 @@ unsafe fn pump() {
     }
 }
 
+pub const LISTENER: &str = "RakuTune";
 /// Load any supported plugin file. Plugin thread only.
 /// `instrument`: where a file holds several plugins, take the one that plays notes.
 pub fn load(path: &str, id: u32, offline: bool, instrument: bool, state: Option<&str>) -> Res<Arc<FxInstance>> {
@@ -663,8 +671,9 @@ pub fn load(path: &str, id: u32, offline: bool, instrument: bool, state: Option<
         else if p.ends_with(".dll") { crate::vst2host::load(path) }
         else { Err("not a VST2, VST3 or CLAP file".into()) }
     })).unwrap_or_else(|_| Err("the plugin crashed while loading".into()))?;
+    let listens = p.ends_with(".vst3") && l.name == LISTENER;
     let inst = Arc::new(FxInstance {
-        id, name: l.name, num_params: l.num_params, has_editor: l.has_editor, is_effect: l.is_effect,
+        listens, id, name: l.name, num_params: l.num_params, has_editor: l.has_editor, is_effect: l.is_effect,
         dead: AtomicBool::new(false), lag: AtomicUsize::new(l.plug.latency()), plug: l.plug, gate: Mutex::new(()), link: l.link,
         dry: Unsafe::new(Dry { ring: vec![], at: 0, mix: 1.0, now: [AlignedF32::new(MAX_BLOCK), AlignedF32::new(MAX_BLOCK)] }),
     });
@@ -700,10 +709,10 @@ impl AlignedF32 {
         unsafe { std::slice::from_raw_parts_mut(self.ptr(), n) }
     }
 }
-pub struct FxBuffers { pub in0: AlignedF32, pub in1: AlignedF32, pub out0: AlignedF32, pub out1: AlignedF32 }
+pub struct FxBuffers { pub in0: AlignedF32, pub in1: AlignedF32, pub out0: AlignedF32, pub out1: AlignedF32, pub beat0: AlignedF32, pub beat1: AlignedF32, pub has_beat: bool }
 impl FxBuffers {
     pub fn new(n: usize) -> Self {
-        FxBuffers { in0: AlignedF32::new(n), in1: AlignedF32::new(n), out0: AlignedF32::new(n), out1: AlignedF32::new(n) }
+        FxBuffers { in0: AlignedF32::new(n), in1: AlignedF32::new(n), out0: AlignedF32::new(n), out1: AlignedF32::new(n), beat0: AlignedF32::new(n), beat1: AlignedF32::new(n), has_beat: false }
     }
     pub fn ensure(&mut self, n: usize) { if self.in0.len() < n { *self = FxBuffers::new(n); } }
 }

@@ -185,11 +185,8 @@ function takeSnapshot() {
     selectedTrack: state.selectedTrack, selectedClip: state.selectedClip, bpm: state.bpm, rl: window.collab?.mark(),
   });
 }
-function pushUndo(snapshot = takeSnapshot(), label) {
-  const entry = typeof snapshot === 'string' ? { json: snapshot, time: Date.now(), label } : snapshot;
-  entry.time = entry.time || Date.now();
-  entry.label = entry.label || label;
-  undoStack.push(entry);
+function pushUndo(snapshot = takeSnapshot()) {
+  undoStack.push(snapshot);
   if (undoStack.length > 100) undoStack.shift();
   redoStack.length = 0;
   markDirty();
@@ -213,53 +210,15 @@ function applySnapshot(json) {
 }
 function undo() {
   if (!undoStack.length) return flashStatus('Nothing to undo');
-  const entry = undoStack.pop();
-  redoStack.push({ json: takeSnapshot(), time: Date.now() });
-  applySnapshot(entry.json);
+  redoStack.push(takeSnapshot());
+  applySnapshot(undoStack.pop());
   flashStatus('Undo');
 }
 function redo() {
   if (!redoStack.length) return flashStatus('Nothing to redo');
-  const entry = redoStack.pop();
-  undoStack.push({ json: takeSnapshot(), time: Date.now() });
-  applySnapshot(entry.json);
+  undoStack.push(takeSnapshot());
+  applySnapshot(redoStack.pop());
   flashStatus('Redo');
-}
-function undoHistory() {
-  if (!undoStack.length) return flashStatus('Nothing to undo');
-  const overlay = document.createElement('div');
-  overlay.className = 'modal-overlay';
-  const modal = document.createElement('div');
-  modal.className = 'modal settings-modal';
-  let html = `<h2>Undo History</h2><div class="undo-list">`;
-  undoStack.forEach((entry, i) => {
-    const ago = Math.round((Date.now() - entry.time) / 1000);
-    const when = ago < 60 ? `${ago}s ago` : `${Math.floor(ago / 60)}m ago`;
-    const label = entry.label || 'Change';
-    let color = '';
-    try {
-      const snap = JSON.parse(entry.json);
-      const st = snap.tracks?.[snap.selectedTrack ?? 0];
-      if (st?.color != null) color = TRACK_COLORS[st.color]?.clip || '';
-    } catch (e) {}
-    html += `<div class="undo-row" data-idx="${i}"><span class="undo-chip" style="background:${color}"></span><span class="undo-desc">${label}</span><span class="undo-when">${when}</span></div>`;
-  });
-  html += `</div><div class="modal-hint">Click a step to go back to it. Everything after it becomes redo.</div>`;
-  modal.innerHTML = html;
-  overlay.appendChild(modal);
-  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(overlay); });
-  document.body.appendChild(overlay);
-  modal.querySelectorAll('.undo-row').forEach((row) => {
-    row.addEventListener('click', () => {
-      const idx = +row.dataset.idx;
-      overlay.remove();
-      const target = undoStack[idx];
-      const above = undoStack.splice(idx + 1);
-      above.reverse().forEach((e) => redoStack.push(e));
-      applySnapshot(target.json);
-      flashStatus('Undone: ' + (target.label || 'change'));
-    });
-  });
 }
 
 // ===================================================================
@@ -616,7 +575,6 @@ function renderTimeline() {
     });
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      e.stopPropagation();
       selectTrack(ti);
       showTrackContextMenu(e.clientX, e.clientY, ti);
     });
@@ -660,13 +618,13 @@ function syncTrackUi() {
 }
 function selectTrack(ti) { state.selectedTrack = ti; state.selectedClip = null; syncTrackUi(); }
 function toggleMute(t) {
-  pushUndo(undefined, t.muted ? 'Unmuted track' : 'Muted track');
+  pushUndo();
   const fits = t.auto?.k === 'bpm' && tempoFits();
   t.muted = !t.muted;
   if (fits) tempoDone(fits);
   syncTrackUi(); engine.setTrackParams(); invalidate();
 }
-function toggleSolo(t) { if (t.auto) return; pushUndo(undefined, t.soloed ? 'Unsoloed track' : 'Soloed track'); t.soloed = !t.soloed; syncTrackUi(); engine.setTrackParams(); }
+function toggleSolo(t) { if (t.auto) return; pushUndo(); t.soloed = !t.soloed; syncTrackUi(); engine.setTrackParams(); }
 
 // ---------- track headers ----------
 function renderTrackHeaders() {
@@ -773,7 +731,7 @@ function startTrackRename(headerEl, nameEl, ti) {
   const commit = (save) => {
     if (done) return; done = true;
     if (save && input.value.trim() && input.value !== state.tracks[ti].name) {
-      pushUndo(undefined, 'Renamed track');
+      pushUndo();
       state.tracks[ti].name = input.value.trim();
     }
     renderTrackHeaders();
@@ -1147,17 +1105,20 @@ function guessKinds(name) {
   return k;
 }
 const kindsOf = (p) => ownKinds()[p.path] || p.kinds || guessKinds(p.name).kinds;
-const wordsOf = (p) => guessKinds(p.name).words;
+const wordsOf = (p) => p.words || guessKinds(p.name).words;
 
-// Raku's own plugins go here once they exist: { name, path, type: 'Raku' }
-const STOCK_PLUGINS = [];
+// Raku's own plugins, in src/plugins. They come with the app, nothing to install or scan.
+const STOCK_PLUGINS = [
+  { name: 'RakuTune', path: 'stock:RakuTune', type: 'Raku', kinds: ['Vocals'], words: 'autotune auto-tune tuning pitch correction voice key' },
+];
+const isStockFile = (p) => STOCK_PLUGINS.some((s) => p.path.split(/[\\/]/).pop().toLowerCase() === s.name.toLowerCase() + '.vst3');
 const pickOpen = { stock: true, third: true };
 
 function renderChainPicker() {
   const win = chainWin;
   if (!win) return;
   const q = win.searchEl.value.trim().toLowerCase();
-  const all = savedPlugins().filter((p) => p.arch === 'x64');
+  const all = savedPlugins().filter((p) => p.arch === 'x64' && !isStockFile(p));
   const match = (p) => {
     const kinds = kindsOf(p);
     return (win.kind === 'All' || kinds.includes(win.kind)) &&
@@ -1198,7 +1159,7 @@ function pickSection(key, title, plugins, emptyText) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'chain-plugin';
-    b.title = `${kindsOf(p).join(', ') || 'Not sorted yet'}. Right-click to change\n${p.path}`;
+    b.title = `${kindsOf(p).join(', ') || 'Not sorted yet'}. Right-click to change\n${p.path.startsWith('stock:') ? 'Comes with Raku' : p.path}`;
     b.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       const now = kindsOf(p);
@@ -1492,13 +1453,11 @@ function panText(p) {
 // where it is and stops the moment you stop. Move at a normal speed and it
 // keeps up with the mouse; move slowly and it gets finer, to land on a number.
 const DRAG_FINE = 0.4, DRAG_FULL = 1.05; // speed against the mouse: moving slowly, moving normally
-const DRAG_HINT = '. Drag to change (hold Shift for fine moves), right-click to automate, type or reset, double-click to reset';
+const DRAG_HINT = '. Drag to change (hold Shift for fine moves), right-click to automate or type, double-click to reset';
 // travel: the length of its track in pixels
 function attachDrag(el, { axis, travel, get, set, text, reset, type, auto }) {
   let d = null;
   el._auto = auto; // see auto.js
-  el._reset = reset;   // right-click → reset default value
-  el._set = set;       // right-click → apply reset value
   el.classList.add('can-ride');
   el.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
@@ -1790,8 +1749,7 @@ let showBars = localStorage.getItem('raku.timeMode') === 'bars';
 function updateTimeDisplay() {
   const beat = state.playheadBeat;
   if (!showBars) {
-    const cs = Math.floor(songTempo().between(0, beat) * 100 + 1e-6);
-    if (!isFinite(cs)) { $('lcd').textContent = '0:00'; return; } // 0 bpm: time stands still
+    const cs = Math.floor(songTempo().between(0, beat) * 100 + 1e-6); // hundredths of a second
     const m = Math.floor(cs / 6000);
     const s = ((cs % 6000) / 100).toFixed(2);
     $('lcd').textContent = m ? `${m}:${s.padStart(5, '0')}` : s;
@@ -1812,7 +1770,6 @@ function play() {
   engine.play(state.playheadBeat, taking && countIn ? 4 : 0);
   if (recReady && !recSession) beginTake();
   $('btn-play').classList.add('on');
-  $('btn-play').innerHTML = PAUSE_ICON;
   invalidate();
   window.collab?.played();
 }
@@ -1822,7 +1779,6 @@ function stop(justMe) {
   state.playing = false;
   engine.stop();
   $('btn-play').classList.remove('on');
-  $('btn-play').innerHTML = PLAY_ICON;
   animateMeters();
   if (justMe !== true) window.collab?.stopped();
 }
@@ -2176,7 +2132,6 @@ const MENUS = {
   Edit: () => [
     { label: 'Undo', sc: 'Ctrl+Z', fn: undo },
     { label: 'Redo', sc: 'Ctrl+Y', fn: redo },
-    { label: 'Undo History', fn: undoHistory },
     null,
     { label: 'Cut', sc: 'Ctrl+X', fn: cutSelection },
     { label: 'Copy', sc: 'Ctrl+C', fn: copySelection },
@@ -2290,8 +2245,7 @@ function showTrackContextMenu(x, y, ti) {
     sw.className = 'swatch';
     sw.style.background = c.clip;
     sw.addEventListener('click', () => {
-      pushUndo(undefined, 'Changed track color');
-      track.color = ci;
+      pushUndo(); track.color = ci;
       closePopup(); renderTrackHeaders(); renderTimeline(); renderMixer();
     });
     swatches.appendChild(sw);
@@ -2303,8 +2257,7 @@ function showTrackContextMenu(x, y, ti) {
     }},
     { custom: swatches },
     ...(track.color == null ? [] : [{ label: 'Remove Color', fn: () => {
-      pushUndo(undefined, 'Removed track color');
-      track.color = undefined;
+      pushUndo(); track.color = undefined;
       closePopup(); renderTrackHeaders(); renderTimeline(); renderMixer();
     } }]),
     ...[kitRow(track)].filter(Boolean), // only drum tracks have one
@@ -2933,7 +2886,6 @@ const beatAt = (clientX) => snapBeats(Math.max(0, (clientX - wrapEl.getBoundingC
 let lib = null; // { el, listEl, playing }
 const PLAY_ICON = '<svg width="9" height="10" viewBox="0 0 9 10"><path d="M1 .8v8.4c0 .4.4.6.7.4l6.6-4.2c.3-.2.3-.6 0-.8L1.7.4C1.4.2 1 .4 1 .8z" fill="currentColor"/></svg>';
 const STOP_ICON = '<svg width="8" height="8" viewBox="0 0 8 8"><rect width="8" height="8" rx="1" fill="currentColor"/></svg>';
-const PAUSE_ICON = '<svg width="9" height="10" viewBox="0 0 9 10"><path d="M2 1v8h2V1zM5 1v8h2V1z" fill="currentColor"/></svg>';
 const CLOSE_ICON = '<svg width="8" height="8" viewBox="0 0 10 10"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 const lengthText = (s) => (s < 60 ? s.toFixed(1) + 's' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`);
 
@@ -3303,7 +3255,7 @@ function showShortcuts() {
   const rows = [
     ['Space', 'Play / Stop'], ['R', 'Record / stop recording'],
     ['Ctrl + N / O / S', 'New / Open / Save'], ['Ctrl + E', 'Export'],
-    ['Ctrl + Z / Y', 'Undo / Redo'], ['Ctrl + Shift + Z', 'Undo History'],
+    ['Ctrl + Z / Y', 'Undo / Redo'],
     ['Ctrl + C / X / V', 'Copy / Cut / Paste clip'], ['Ctrl + D', 'Duplicate clip'],
     ['B', 'Split clip at playhead'],
     ['Del', 'Delete clip or track'],
@@ -3313,7 +3265,7 @@ function showShortcuts() {
     ['Ctrl + T', 'Add track'], ['M / S', 'Mute / Solo selected track'],
     ['Ctrl + L', 'Loop on / off'], ['Esc', 'Close menus, deselect'],
     ['Shift + drag ruler', 'Draw a new loop region'],
-    ['Right-click a slider or dial', 'Automate it, type an exact value, or reset to default'],
+    ['Right-click a slider or dial', 'Automate it, or type an exact value'],
     ['Shift + click clips', 'Pick more than one'],
     ['Double-click a slider or dial', 'Reset it'], ['Shift while dragging it', 'Fine moves'],
     ['Ctrl + wheel', 'Zoom at the mouse'],
@@ -3492,7 +3444,9 @@ function endDrag(e) {
   if (d.moved && e.type === 'pointerup') {
     drag.x = e.clientX; drag.y = e.clientY;
     stepDrag(0);
-    pushUndo(d.undo, 'Moved clip');
+    undoStack.push(d.undo);
+    if (undoStack.length > 100) undoStack.shift();
+    redoStack.length = 0;
     if (d.mode === 'move') for (const g of d.group) settle(g.clip, g.start);
     if (d.to !== d.t) {
       for (const g of d.group) {
@@ -3516,7 +3470,7 @@ function endDrag(e) {
     if (d.offset === undefined) delete d.clip.offsetSec; else d.clip.offsetSec = d.offset;
     if (d.clip.pad) d.clip.phase = d.phase;
   } else if (d.fresh && e.type === 'pointerup') { // put there with a click
-    pushUndo(d.undo, 'Moved clip');
+    pushUndo(d.undo);
     engine.refreshEvents();
   }
   if (d.fresh && e.type !== 'pointerup') { // never mind
@@ -3657,20 +3611,20 @@ $('timeline').addEventListener('click', (e) => {
 });
 $('timeline').addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  const lane = e.target.closest('.auto-row');
+  if (lane) return laneMenu(e, +lane.dataset.track);
   const clipEl = e.target.closest('.clip');
   if (clipEl) {
     selectClip(+clipEl.dataset.t, +clipEl.dataset.c);
     showClipContextMenu(e.clientX, e.clientY, +clipEl.dataset.t, +clipEl.dataset.c);
-  } else if (!e.target.closest('.auto-row')) {
-    if (clipboard && clipboard.clips && clipboard.clips.length > 0) {
-      popup(e.clientX, e.clientY, [
-        { label: 'Paste here', sc: 'Ctrl+V', fn: () => {
-          const wrap = $('timeline-wrapper');
-          const x = e.clientX - wrap.getBoundingClientRect().left + wrap.scrollLeft;
-          pasteAtPlayhead(x / state.pxPerBeat);
-        }},
-      ]);
-    }
+  } else {
+    popup(e.clientX, e.clientY, [
+      { label: 'Paste here', sc: 'Ctrl+V', fn: () => {
+        const wrap = $('timeline-wrapper');
+        const x = e.clientX - wrap.getBoundingClientRect().left + wrap.scrollLeft;
+        pasteAtPlayhead(x / state.pxPerBeat);
+      }},
+    ]);
   }
 });
 
@@ -4050,7 +4004,7 @@ document.addEventListener('keydown', (e) => {
       case 'o': e.preventDefault(); openProject(); return;
       case 's': e.preventDefault(); saveProject(e.shiftKey); return;
       case 'e': e.preventDefault(); exportAudio(); return;
-      case 'z': e.preventDefault(); e.shiftKey ? undoHistory() : undo(); return;
+      case 'z': e.preventDefault(); e.shiftKey ? redo() : undo(); return;
       case 'y': e.preventDefault(); redo(); return;
       case 'c': e.preventDefault(); copySelection(); return;
       case 'x': e.preventDefault(); cutSelection(); return;
@@ -4323,7 +4277,6 @@ engine.onEnded = () => {
   if (recSession) stopRecording();
   state.playing = false;
   $('btn-play').classList.remove('on');
-  $('btn-play').innerHTML = PLAY_ICON;
   state.playheadBeat = 0; engine.seek(0);
   updatePlayhead(); updateTimeDisplay(); animateMeters();
 };
@@ -4409,7 +4362,13 @@ function timeAgo(date) {
   return new Date(date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-// ---------- VST plugin browser (scanner only — hosting lands with the native engine) ----------
+// ---------- VST plugin browser ----------
+// the folders you picked: only those are scanned
+function pluginFolders() {
+  try { const l = JSON.parse(localStorage.getItem('raku.vst.customDirs') || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; }
+}
+let vstProgress = null;
+window.localdaw.onVstProgress?.((p) => vstProgress?.(p));
 function showVstBrowser() {
   let vstPlugins = savedPlugins();
   const overlay = document.createElement('div');
@@ -4426,16 +4385,21 @@ function showVstBrowser() {
       <input class="vst-input" id="vst-custom-dir" type="text" placeholder="Add a custom folder (e.g. C:\\VST)…" />
       <button class="btn" id="vst-add-dir" type="button">Add Folder</button>
     </div>
+    <div class="vst-dirs" id="vst-dirs"></div>
     <div class="vst-list" id="vst-list"></div>
     <div class="vst-status" id="vst-status"></div>
   `;
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
-  const close = () => { closeModal(overlay); document.removeEventListener('keydown', onKey, true); };
+  const close = () => { if (scanning) window.localdaw.vstStop(); closeModal(overlay); document.removeEventListener('keydown', onKey, true); };
   const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
   document.addEventListener('keydown', onKey, true);
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
 
+  let scanning = false;
+  const scanBtn = modal.querySelector('#vst-rescan');
+  const dirsEl = modal.querySelector('#vst-dirs');
+  const dirInput = modal.querySelector('#vst-custom-dir');
   const listEl = modal.querySelector('#vst-list');
   const statusEl = modal.querySelector('#vst-status');
   const searchEl = modal.querySelector('#vst-search');
@@ -4449,7 +4413,7 @@ function showVstBrowser() {
       empty.className = 'vst-empty';
       empty.textContent = vstPlugins.length
         ? 'No plugins match that filter.'
-        : 'Press Scan to look for the plugins on this computer.';
+        : pluginFolders().length ? 'Press Scan to look for plugins in your folders.' : 'Add the folder your plugins are in, then press Scan.';
       listEl.appendChild(empty);
       return;
     }
@@ -4481,32 +4445,85 @@ function showVstBrowser() {
   };
   searchEl.addEventListener('input', renderList);
 
+  // the folders, in one line that scrolls sideways
+  const renderDirs = () => {
+    const dirs = pluginFolders();
+    dirsEl.replaceChildren(...(dirs.length ? dirs : ['']).map((d) => {
+      const el = document.createElement('span');
+      el.className = 'vst-dir';
+      el.textContent = d || 'No folders added yet';
+      if (d) {
+        const x = document.createElement('button');
+        x.type = 'button'; x.textContent = '×'; x.title = 'Remove this folder'; x.setAttribute('aria-label', 'Remove ' + d);
+        x.addEventListener('click', () => { setDirs(pluginFolders().filter((o) => o !== d)); });
+        el.appendChild(x);
+      }
+      return el;
+    }));
+    scanBtn.disabled = !scanning && !dirs.length;
+    scanBtn.title = scanBtn.disabled ? 'Add a folder first' : '';
+  };
+  const setDirs = (dirs) => {
+    localStorage.setItem('raku.vst.customDirs', JSON.stringify(dirs));
+    renderDirs();
+    if (!vstPlugins.length) renderList();
+  };
+  dirsEl.addEventListener('wheel', (e) => { e.preventDefault(); dirsEl.scrollLeft += e.deltaY || e.deltaX; }, { passive: false });
+  dirsEl.addEventListener('pointerdown', (e) => {
+    if (e.button || e.target.closest('button') || e.offsetY > dirsEl.clientHeight) return; // (below that: the scrollbar)
+    const x0 = e.clientX, from = dirsEl.scrollLeft;
+    const move = (ev) => { dirsEl.scrollLeft = from - (ev.clientX - x0); };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  });
+
+  const addFolder = async () => {
+    const typed = dirInput.value.trim();
+    let picked;
+    if (typed) {
+      const dir = await window.localdaw.vstFolder(typed);
+      if (!dir) { statusEl.textContent = 'There is no such folder'; return; }
+      picked = [dir];
+      dirInput.value = '';
+    } else picked = await window.localdaw.vstPickFolders();
+    if (!picked.length) return;
+    const dirs = pluginFolders();
+    for (const d of picked) if (!dirs.some((o) => o.toLowerCase() === d.toLowerCase())) dirs.push(d);
+    setDirs(dirs);
+    dirsEl.scrollLeft = dirsEl.scrollWidth; // show the new one
+    if (!scanning) statusEl.textContent = '';
+  };
+
+  const plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
   const scan = async () => {
+    if (scanning) { window.localdaw.vstStop(); return; }
+    scanning = true;
+    scanBtn.textContent = 'Stop Scanning';
     statusEl.textContent = 'Scanning…';
-    listEl.innerHTML = '';
-    let custom = [];
-    try { custom = JSON.parse(localStorage.getItem('raku.vst.customDirs') || '[]'); } catch (e) {}
-    const res = await window.localdaw.vstScan(custom);
-    if (!res || !res.ok) {
-      statusEl.textContent = 'Scan failed' + (res && res.error ? `: ${res.error}` : '');
-      return;
+    const mine = vstProgress = (p) => { statusEl.textContent = `Scanning… ${plural(p.found, 'plugin')} found`; };
+    const t0 = performance.now();
+    const res = await window.localdaw.vstScan(pluginFolders()).catch((e) => ({ ok: false, error: e.message }));
+    if (vstProgress === mine) vstProgress = null;
+    scanning = false;
+    scanBtn.textContent = 'Scan';
+    renderDirs();
+    if (!res.ok) { statusEl.textContent = 'Scan failed' + (res.error ? `: ${res.error}` : ''); return; }
+    if (res.stopped) { // stopped halfway: nothing you already had gets lost
+      const now = new Set(res.plugins.map((p) => p.path.toLowerCase()));
+      vstPlugins = [...res.plugins, ...vstPlugins.filter((p) => !now.has(p.path.toLowerCase()))].sort((a, b) => a.name.localeCompare(b.name) || a.type.localeCompare(b.type));
+      statusEl.textContent = `Stopped. ${plural(res.plugins.length, 'plugin')} found so far`;
+    } else {
+      vstPlugins = res.plugins;
+      statusEl.textContent = `${plural(vstPlugins.length, 'plugin')} found in ${plural(res.scanned.length, 'folder')} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+      if (res.missing.length) statusEl.textContent += ` · not there anymore: ${res.missing.join(', ')}`;
     }
-    vstPlugins = res.plugins;
     localStorage.setItem('raku.vst.list', JSON.stringify(vstPlugins)); // the chain window reads this
-    statusEl.textContent = `${vstPlugins.length} plugin${vstPlugins.length === 1 ? '' : 's'} found in ${res.scanned.length} folder${res.scanned.length === 1 ? '' : 's'}`;
     renderList();
   };
-  modal.querySelector('#vst-rescan').addEventListener('click', scan);
-  modal.querySelector('#vst-add-dir').addEventListener('click', () => {
-    const dir = modal.querySelector('#vst-custom-dir').value.trim();
-    if (!dir) return;
-    let custom = [];
-    try { custom = JSON.parse(localStorage.getItem('raku.vst.customDirs') || '[]'); } catch (e) {}
-    if (!custom.some((d) => d.toLowerCase() === dir.toLowerCase())) custom.push(dir);
-    localStorage.setItem('raku.vst.customDirs', JSON.stringify(custom));
-    modal.querySelector('#vst-custom-dir').value = '';
-    scan();
-  });
+  scanBtn.addEventListener('click', scan);
+  modal.querySelector('#vst-add-dir').addEventListener('click', addFolder);
+  dirInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && dirInput.value.trim()) addFolder(); });
+  renderDirs();
   renderList();
   if (vstPlugins.length) statusEl.textContent = `${vstPlugins.length} plugins from the last scan`;
 }

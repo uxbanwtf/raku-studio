@@ -90,7 +90,7 @@ impl Midi {
     }
 }
 
-struct Vst2 { midi: Unsafe<Midi>, e: *mut AEffect, spare: Unsafe<Spare>, editing: std::sync::atomic::AtomicBool, is_effect: bool }
+struct Vst2 { midi: Unsafe<Midi>, e: *mut AEffect, spare: Unsafe<Spare>, editing: std::sync::atomic::AtomicBool }
 unsafe impl Send for Vst2 {}
 unsafe impl Sync for Vst2 {}
 
@@ -119,8 +119,7 @@ pub fn load(path: &str) -> Res<Loaded> {
         let e = main(host_callback as *const () as usize);
         if e.is_null() || (*e).magic != 0x5673_7450 { module.free(); return Err("the plugin refused to start".into()); }
         LINKS.lock().unwrap().push((e as usize, link.clone()));
-        let is_effect = (*e).flags & IS_SYNTH == 0 && (*e).num_inputs > 0 && (*e).num_outputs > 0;
-        let v = Vst2 { midi: Unsafe::new(Midi::new()), e, spare: Unsafe::new(Spare::new()), editing: Default::default(), is_effect };
+        let v = Vst2 { midi: Unsafe::new(Midi::new()), e, spare: Unsafe::new(Spare::new()), editing: Default::default() };
         v.d(0, 0, 0, std::ptr::null_mut(), 0.0);              // open
         v.d(10, 0, 0, std::ptr::null_mut(), SRATE as f32);    // sample rate
         v.d(11, 0, MAX_BLOCK as isize, std::ptr::null_mut(), 0.0);
@@ -131,6 +130,7 @@ pub fn load(path: &str) -> Res<Loaded> {
         buf[255] = 0;
         let mut name = CStr::from_ptr(buf.as_ptr() as *const _).to_string_lossy().trim().to_string();
         if name.is_empty() { name = file_stem(path); }
+        let is_effect = (*e).flags & IS_SYNTH == 0 && (*e).num_inputs > 0 && (*e).num_outputs > 0;
         Ok(Loaded { name, num_params: (*e).num_params, has_editor: (*e).flags & HAS_EDITOR != 0, is_effect, link, plug: Box::new(v) })
     }
 }
@@ -179,17 +179,6 @@ impl Plugin for Vst2 {
     fn editor_live_size(&self) -> Option<(i32, i32)> { self.rect() }
     fn editor_close(&self) { if self.editing.swap(false, SeqCst) { self.d(15, 0, 0, std::ptr::null_mut(), 0.0); } }
     fn idle(&self) { if self.editing.load(SeqCst) { self.d(19, 0, 0, std::ptr::null_mut(), 0.0); } }
-    /// while the song is stopped: synths keep getting process() called with 0
-    // frames so they can audition sounds / respond to MIDI from their UI;
-    // effects are skipped to save CPU
-    fn idle_audio(&self) {
-        if !self.is_effect {
-            let s = self.spare.get();
-            let silent = s.silent.ptr();
-            let mut b = Block { i: [silent; 2], o: [silent; 2], n: 0, notes: &[] };
-            self.process(&mut b);
-        }
-    }
     fn unload(&self) {
         self.d(72, 0, 0, std::ptr::null_mut(), 0.0);
         self.d(12, 0, 0, std::ptr::null_mut(), 0.0);

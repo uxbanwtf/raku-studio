@@ -247,8 +247,6 @@ struct Vst3 {
     frame: ComPtr<IPlugFrame>,
     edits: Edits,
     audio: Unsafe<Audio>,
-    /// true for effects (have audio in+out), false for instruments (synths)
-    is_effect: bool,
     _handler: ComPtr<IComponentHandler>, _host: ComPtr<IHostApplication>, _factory: ComPtr<IPluginFactory>,
 }
 unsafe impl Send for Vst3 {}
@@ -356,7 +354,8 @@ pub fn load(path: &str, offline: bool, instrument: bool) -> Res<Loaded> {
             }).collect()
         };
         let (in_bus, out_bus) = (channels(din, ni), channels(dout, no));
-        for i in 0..ni { comp.activateBus(audio, din, i, (i == 0) as TBool); }
+        let listens = name == crate::plug::LISTENER;
+        for i in 0..ni { comp.activateBus(audio, din, i, (i == 0 || (i == 1 && listens)) as TBool); }
         for i in 0..no { comp.activateBus(audio, dout, i, (i == 0) as TBool); }
         let keys = comp.getBusCount(MediaTypes_::kEvent as i32, din);
         for i in 0..keys { comp.activateBus(MediaTypes_::kEvent as i32, din, i, (i == 0) as TBool); }
@@ -388,8 +387,7 @@ pub fn load(path: &str, offline: bool, instrument: bool) -> Res<Loaded> {
         let frame = ComWrapper::new(Frame { link: link.clone() }).to_com_ptr::<IPlugFrame>().unwrap();
         Ok(Loaded { name, num_params, has_editor, is_effect, link, plug: Box::new(Vst3 {
             comp, proc_, ctrl, separate, links, view: RefCell::new(None), attached: Cell::new(false), frame, edits,
-            audio: Unsafe::new(a), is_effect,
-            _handler: handler, _host: host, _factory: factory,
+            audio: Unsafe::new(a), _handler: handler, _host: host, _factory: factory,
         }) })
     }
 }
@@ -409,8 +407,7 @@ impl Vst3 {
                 }
                 a.changes.n.set(n);
             }
-            let n = b.as_ref().map_or(0, |b| b.n);
-            if n == 0 && a.changes.n.get() == 0 && self.is_effect { return; }
+            if b.is_none() && a.changes.n.get() == 0 { return; }
             let p = transport();
             use ProcessContext_::StatesAndFlags_ as F;
             a.ctx.state = (F::kTempoValid | F::kTimeSigValid | F::kProjectTimeMusicValid | F::kBarPositionValid | F::kContTimeValid) as u32
@@ -449,19 +446,19 @@ impl Vst3 {
                 n = b.n;
                 if a.in_bus.first() == Some(&1) { mono_in(b); }
                 let (silent, bin) = (a.spare.silent.ptr(), a.spare.bin.ptr());
-                let lay = |bus: &[i32], ptrs: &mut Vec<*mut f32>, bufs: &mut Vec<AudioBusBuffers>, main: [*mut f32; 2], rest: *mut f32| {
+                let lay = |bus: &[i32], ptrs: &mut Vec<*mut f32>, bufs: &mut Vec<AudioBusBuffers>, main: [*mut f32; 2], beat: Option<[*mut f32; 2]>, rest: *mut f32| {
                     let mut at = 0;
                     for (k, c) in bus.iter().enumerate() {
                         let c = *c as usize;
-                        for ch in 0..c { ptrs[at + ch] = if k == 0 && ch < 2 { main[ch] } else { rest }; }
+                        for ch in 0..c { ptrs[at + ch] = match beat { _ if k == 0 && ch < 2 => main[ch], Some(b) if k == 1 && ch < 2 => b[ch], _ => rest }; }
                         bufs[k].numChannels = c as i32;
-                        bufs[k].silenceFlags = if k == 0 { 0 } else { (1u64 << c.min(63)) - 1 };
+                        bufs[k].silenceFlags = if k == 0 || (k == 1 && beat.is_some()) { 0 } else { (1u64 << c.min(63)) - 1 };
                         bufs[k].__field0.channelBuffers32 = ptrs.as_mut_ptr().add(at);
                         at += c;
                     }
                 };
-                lay(&a.in_bus, &mut a.ptrs_in, &mut a.bufs_in, b.i, silent);
-                lay(&a.out_bus, &mut a.ptrs_out, &mut a.bufs_out, b.o, bin);
+                lay(&a.in_bus, &mut a.ptrs_in, &mut a.bufs_in, b.i, b.beat, silent);
+                lay(&a.out_bus, &mut a.ptrs_out, &mut a.bufs_out, b.o, None, bin);
                 for x in &mut a.bufs_out { x.silenceFlags = 0; }
                 (ni, no) = (a.bufs_in.len() as i32, a.bufs_out.len() as i32);
             }

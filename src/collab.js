@@ -56,7 +56,7 @@
   // your own list are ever loaded, never just any file they name.
   function pluginHere(slot, path) {
     const file = (p) => p.split(/[\\/]/).pop().toLowerCase(), list = savedPlugins();
-    const same = [...myPlugins].find((p) => p.toLowerCase() === path.toLowerCase()) || list.find((p) => p.path.toLowerCase() === path.toLowerCase())?.path
+    const same = STOCK_PLUGINS.some((p) => p.path === path) ? path : [...myPlugins].find((p) => p.toLowerCase() === path.toLowerCase()) || list.find((p) => p.path.toLowerCase() === path.toLowerCase())?.path
       || list.find((p) => file(p.path) === file(path))?.path;
     slot.path = same || '';
     if (same === path) delete slot.rpath; else slot.rpath = path;
