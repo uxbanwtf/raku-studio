@@ -81,7 +81,7 @@ function settle(clip, from) {
 }
 
 // ---------- the BPM box ----------
-const BPM_LOW = 40, BPM_HIGH = 300;
+const BPM_LOW = 0, BPM_HIGH = 300;
 function setBpm(v, fits = null) {
   state.bpm = v;
   if (fits) refit(fits);
@@ -99,6 +99,8 @@ function bpmBox() {
     k: 'bpm', of: () => state,
     place: (v) => { el.readOnly = true; el.value = AUTO_UNITS.bpm.real(v).toFixed(AUTO_UNITS.bpm.real(v) % 1 ? 1 : 0); },
     show: () => { el.readOnly = false; showBpm(); },
+    set: (p) => setBpm(BPM_LOW + p * (BPM_HIGH - BPM_LOW)),
+    reset: (120 - BPM_LOW) / (BPM_HIGH - BPM_LOW),
   };
   el.classList.add('can-ride');
   el.addEventListener('pointerdown', (e) => { if (e.button === 0 && autoHeld(el)) { e.preventDefault(); el.blur(); } });

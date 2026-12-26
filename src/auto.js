@@ -184,14 +184,20 @@ function dropOrphans() {
 const autoOf = (el) => { const a = el._auto; return a && autoRow(a.k, AUTO_KINDS[a.k].of ? a.of()?.[AUTO_KINDS[a.k].of] : ''); };
 function controlMenu(e, el, type, get) {
   const row = autoOf(el);
+  const auto = el._auto;
+  const canReset = (el._reset != null && el._set) || (auto && auto.reset != null && auto.set);
+  const resetVal = el._reset != null ? el._reset : (auto ? auto.reset : null);
+  const setFn = el._set || (auto ? auto.set : null);
   popup(e.clientX, e.clientY, row ? [
     { label: 'Show Automation', fn: () => showAuto(row) },
     autoSwitch(row),
     ...(autoLive(row) ? [] : [{ label: 'Type a Value…', fn: () => typeValue(el, type) }]),
+    canReset ? { label: 'Reset', fn: () => { pushUndo(); setFn(resetVal); } } : null,
     null,
     { label: 'Delete Automation', fn: () => deleteAuto(row) },
   ] : [
-    { label: 'Automate', fn: () => automate(el._auto.k, el._auto.of(), get()) },
+    { label: 'Automate', fn: () => automate(auto.k, auto.of(), get()) },
+    canReset ? { label: 'Reset', fn: () => { pushUndo(); setFn(resetVal); } } : null,
     { label: 'Type a Value…', fn: () => typeValue(el, type) },
   ]);
 }
@@ -252,6 +258,8 @@ let autoPick = null; // { row, point } last touched; Delete takes that point awa
 // near its line, so there is room to aim (it stays put while you draw)
 function laneView(row) {
   if (row.auto.k !== 'bpm' || !row.points.length) return [0, 1];
+  // BPM always shows the full 40–300 range so you can drag anywhere in it
+  if (row.auto.k === 'bpm') return [0, 1];
   if (stroke?.row === row && stroke.view) return stroke.view;
   const v = row.points.map((p) => p.v), room = 25 / (BPM_HIGH - BPM_LOW);
   return [Math.max(0, Math.min(...v) - room), Math.min(1, Math.max(...v) + room)];

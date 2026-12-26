@@ -247,6 +247,8 @@ struct Vst3 {
     frame: ComPtr<IPlugFrame>,
     edits: Edits,
     audio: Unsafe<Audio>,
+    /// true for effects (have audio in+out), false for instruments (synths)
+    is_effect: bool,
     _handler: ComPtr<IComponentHandler>, _host: ComPtr<IHostApplication>, _factory: ComPtr<IPluginFactory>,
 }
 unsafe impl Send for Vst3 {}
@@ -386,7 +388,8 @@ pub fn load(path: &str, offline: bool, instrument: bool) -> Res<Loaded> {
         let frame = ComWrapper::new(Frame { link: link.clone() }).to_com_ptr::<IPlugFrame>().unwrap();
         Ok(Loaded { name, num_params, has_editor, is_effect, link, plug: Box::new(Vst3 {
             comp, proc_, ctrl, separate, links, view: RefCell::new(None), attached: Cell::new(false), frame, edits,
-            audio: Unsafe::new(a), _handler: handler, _host: host, _factory: factory,
+            audio: Unsafe::new(a), is_effect,
+            _handler: handler, _host: host, _factory: factory,
         }) })
     }
 }
@@ -406,7 +409,8 @@ impl Vst3 {
                 }
                 a.changes.n.set(n);
             }
-            if b.is_none() && a.changes.n.get() == 0 { return; }
+            let n = b.as_ref().map_or(0, |b| b.n);
+            if n == 0 && a.changes.n.get() == 0 && self.is_effect { return; }
             let p = transport();
             use ProcessContext_::StatesAndFlags_ as F;
             a.ctx.state = (F::kTempoValid | F::kTimeSigValid | F::kProjectTimeMusicValid | F::kBarPositionValid | F::kContTimeValid) as u32
