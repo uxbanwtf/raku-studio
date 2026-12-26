@@ -485,7 +485,7 @@ function drawClip(v, from, to, ppb) {
   const g = fitCanvas(canvas, w, h);
   canvas.style.left = from / ppb / clip.len * 100 + '%';
   canvas.style.width = w / ppb / clip.len * 100 + '%';
-  g.fillStyle = TRACK_COLORS[v.color]?.wave || 'transparent';
+  g.fillStyle = TRACK_COLORS[v.color]?.wave || TRACK_COLORS[0]?.wave || '#4a5c36';
   const pad = clip.pad ? state.tracks[v.t]?.pad : null;
   if (pad) return drawPadClip(g, pad, clip, from, to, ppb, h);
   const mid = h / 2, amp = h / 2 - 3;
@@ -560,7 +560,7 @@ function renderTimeline() {
       el.style.left = share(clip.start);
       el.style.width = share(clip.len);
       const cc = trackColor(track);
-      if (cc) el.style.backgroundColor = cc.clip;
+      el.style.backgroundColor = cc?.clip || TRACK_COLORS[0]?.clip || '#7d9c5a';
       el.dataset.t = ti; el.dataset.c = ci;
       const canvas = document.createElement('canvas');
       const name = document.createElement('div');

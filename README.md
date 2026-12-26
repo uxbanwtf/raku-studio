@@ -12,15 +12,21 @@ Your projects never leave your machine. Everything is stored locally as `.raku` 
 
 ## Features
 
-- **Native plugins** — VST2, VST3, and CLAP hosting through a Rust audio engine (WASAPI / ASIO)
-- **Track freeze / unfreeze** — render a track to audio to free up CPU and RAM
-- **FX chains (`.rfx`)** — export and import entire mixer track states
-- **Plugin presets (`.rpp`)** — save and load individual plugin states
-- **MIDI input** — Web MIDI API support for keyboards and controllers
-- **Drum pads & piano roll** — per-track pads with notes, colors, and instrument plugins
-- **Audio export** — WAV, FLAC, MP3, and M4A, faster than realtime offline rendering
-- **CPU & RAM counter** — optional toggle in Settings
-- **Project files** — `.raku`, self-contained with embedded audio
+| Feature | Screenshot |
+|---------|------------|
+| **Mixer & track strips** — volume, pan, mute, solo, arm, and FX slots per track | ![](src/assets/screenshots/mixer.png) |
+| **Timeline & clips** — arrange audio clips with waveforms, playhead, and loop range | ![](src/assets/screenshots/timeline.png) |
+| **Piano roll & drum pads** — note grid, pad colors, and instrument plugins per track | ![](src/assets/screenshots/piano-roll.png) |
+| **FX chains (`.rfx`)** — export and import entire mixer track states as presets | ![](src/assets/screenshots/fx-chain.png) |
+| **Plugin presets (`.rpp`)** — save and load individual plugin knob states | ![](src/assets/screenshots/plugin-preset.png) |
+| **Audio export** — WAV, FLAC, MP3, and M4A, faster than realtime offline rendering | ![](src/assets/screenshots/export.png) |
+| **Project files (`.raku`)** — self-contained projects with embedded audio | ![](src/assets/screenshots/project.png) |
+
+Native plugins — VST2, VST3, and CLAP hosting through a Rust audio engine (WASAPI / ASIO)
+
+Track freeze / unfreeze — render a track to audio to free up CPU and RAM
+
+MIDI input — Web MIDI API support for keyboards and controllers
 
 ## Tech Stack
 
