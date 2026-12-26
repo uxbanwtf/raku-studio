@@ -1105,17 +1105,20 @@ function guessKinds(name) {
   return k;
 }
 const kindsOf = (p) => ownKinds()[p.path] || p.kinds || guessKinds(p.name).kinds;
-const wordsOf = (p) => guessKinds(p.name).words;
+const wordsOf = (p) => p.words || guessKinds(p.name).words;
 
-// Raku's own plugins go here once they exist: { name, path, type: 'Raku' }
-const STOCK_PLUGINS = [];
+// Raku's own plugins, in src/plugins. They come with the app, nothing to install or scan.
+const STOCK_PLUGINS = [
+  { name: 'RakuTune', path: 'stock:RakuTune', type: 'Raku', kinds: ['Vocals'], words: 'autotune auto-tune tuning pitch correction voice key' },
+];
+const isStockFile = (p) => STOCK_PLUGINS.some((s) => p.path.split(/[\\/]/).pop().toLowerCase() === s.name.toLowerCase() + '.vst3');
 const pickOpen = { stock: true, third: true };
 
 function renderChainPicker() {
   const win = chainWin;
   if (!win) return;
   const q = win.searchEl.value.trim().toLowerCase();
-  const all = savedPlugins().filter((p) => p.arch === 'x64');
+  const all = savedPlugins().filter((p) => p.arch === 'x64' && !isStockFile(p));
   const match = (p) => {
     const kinds = kindsOf(p);
     return (win.kind === 'All' || kinds.includes(win.kind)) &&
@@ -1156,7 +1159,7 @@ function pickSection(key, title, plugins, emptyText) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'chain-plugin';
-    b.title = `${kindsOf(p).join(', ') || 'Not sorted yet'}. Right-click to change\n${p.path}`;
+    b.title = `${kindsOf(p).join(', ') || 'Not sorted yet'}. Right-click to change\n${p.path.startsWith('stock:') ? 'Comes with Raku' : p.path}`;
     b.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       const now = kindsOf(p);
@@ -4497,7 +4500,7 @@ function showVstBrowser() {
     scanning = true;
     scanBtn.textContent = 'Stop Scanning';
     statusEl.textContent = 'Scanning…';
-    const mine = vstProgress = (p) => { statusEl.textContent = `Scanning… ${plural(p.found, 'plugin')} found · ${p.at}`; };
+    const mine = vstProgress = (p) => { statusEl.textContent = `Scanning… ${plural(p.found, 'plugin')} found`; };
     const t0 = performance.now();
     const res = await window.localdaw.vstScan(pluginFolders()).catch((e) => ({ ok: false, error: e.message }));
     if (vstProgress === mine) vstProgress = null;

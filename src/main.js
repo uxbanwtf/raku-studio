@@ -92,9 +92,31 @@ ipcMain.on('rt:preview', engineDo((id) => rtEngine.preview(id ? String(id) : nul
 const fxIds = new Map(); // slot key → engine id
 const keyOfId = (id) => { for (const [k, v] of fxIds) if (v === id) return k; return null; };
 
+// Plugins that come with Raku are called 'stock:<name>' in projects, wherever Raku
+// is installed. Windows can't start one from inside the installed app's package,
+// so there it gets a copy outside.
+const stockFiles = new Map();
+function pluginFile(p) {
+  const name = /^stock:([\w-]+)$/.exec(String(p))?.[1];
+  if (!name) return String(p);
+  if (!stockFiles.has(name)) {
+    let file = path.join(__dirname, 'plugins', name + '.vst3');
+    if (/\.asar([\\/]|$)/.test(__dirname)) {
+      const data = fs.readFileSync(file);
+      file = path.join(app.getPath('userData'), 'stock', require('crypto').createHash('sha1').update(data).digest('hex').slice(0, 10), name + '.vst3');
+      if (!fs.existsSync(file) || fs.statSync(file).size !== data.length) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file + '.new', data);
+        fs.renameSync(file + '.new', file);
+      }
+    } else if (!fs.existsSync(file)) throw new Error(name + ' is missing from Raku');
+    stockFiles.set(name, file);
+  }
+  return stockFiles.get(name);
+}
 async function loadSlot(pluginPath, key, state, instrument) {
   if (!rtEngine) throw new Error('the audio engine is missing');
-  const r = await rtEngine.loadFx(String(pluginPath), String(key), state || undefined, !!instrument);
+  const r = await rtEngine.loadFx(pluginFile(pluginPath), String(key), state || undefined, !!instrument);
   rtEngine.attachFx();
   fxIds.set(String(key), r.id);
   return r;
@@ -156,7 +178,8 @@ function reportClosedEditors() {
 // export: a separate copy of the plugin, fed as fast as it can go
 ipcMain.handle('fx:offlineLoad', answer(async ({ path, state, params }) => {
   if (!rtEngine) throw new Error('the audio engine is missing');
-  return { id: (await rtEngine.offlineLoad(String(path), state || undefined, params || undefined)).id };
+  const { id, ahead } = await rtEngine.offlineLoad(pluginFile(path), state || undefined, params || undefined);
+  return { id, ahead };
 }));
 ipcMain.handle('fx:offlineProcess', answer(async ({ id, audio, bpm, mix, ride, tempo }) => ({ audio: await rtEngine.offlineProcess(id, audio, bpm, mix ?? 1, ride || undefined, tempo || undefined) })));
 ipcMain.handle('rt:stretch', answer(async ({ audio, frames }) => ({ audio: await rtEngine.stretch(audio, frames) })));
@@ -256,7 +279,7 @@ ipcMain.on('win:do', (_e, what) => {
 
 const APP_VERSION = '1.0.0';
 const GITHUB = 'uxb4n/raku-studio', BRANCH = 'main'; // where updates come from
-const BUILT_ON = '5db7dacb525e97e823c4d8f096a1d96460b01878'; // a change that is certainly in this copy
+const BUILT_ON = '1dd387dfac6e3dae2dea2714d0b460e997688593'; // a change that is certainly in this copy
 const PROJECT_DIR_NAME = 'Raku Studio';        // where projects live now
 const LEGACY_DIR_NAME = 'LocalDAW Projects';   // older installs — still listed
 const sanitize = (name) =>
@@ -885,7 +908,7 @@ ipcMain.handle('app:askSave', async () => (await dialog.showMessageBox(win, {
 })).response);
 // moved-aside files from the last update are free now
 app.whenReady().then(() => setTimeout(() => {
-  for (const dir of ['native', 'src', 'src/vendor', 'src/assets']) try {
+  for (const dir of ['native', 'src', 'src/vendor', 'src/assets', 'src/plugins']) try {
     for (const f of fs.readdirSync(path.join(appRoot, dir))) if (/\.old\d{13}$/.test(f)) fs.unlinkSync(path.join(appRoot, dir, f));
   } catch (_) {}
 }, 5000));
@@ -996,7 +1019,7 @@ ipcMain.handle('vst:scan', async (_e, folders) => {
     const scanned = [], missing = [];
     for (const d of Array.isArray(folders) ? folders : []) if (typeof d === 'string' && d) (await isFolder(d) ? scanned : missing).push(d);
     if (!scanned.length) return { ok: false, error: missing.length ? 'the folder is not there anymore' : 'add a folder first' };
-    const mine = pluginScan = scanPlugins(scanned, (p) => win?.webContents.send('vst:progress', p));
+    const mine = pluginScan = scanPlugins(scanned, (p) => win?.webContents.send('vst:progress', p), path.join(app.getPath('userData'), 'plugin-files.json'));
     const res = await mine.done;
     if (pluginScan === mine) pluginScan = null;
     return { ok: true, ...res, scanned, missing };

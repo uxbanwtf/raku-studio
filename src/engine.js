@@ -1146,16 +1146,20 @@
         if (!r.ok) throw new Error(r.error || 'load failed');
         id = r.id;
         const out0 = new Float32Array(frames), out1 = new Float32Array(frames);
-        for (let off = 0; off < frames; off += BLOCK) {
-          const n = Math.min(BLOCK, frames - off);
+        const late = r.ahead || 0; // RakuTune: play a bit more through it and leave out the start, so it stays in time
+        for (let off = 0; off < frames + late; off += BLOCK) {
+          const n = Math.min(BLOCK, frames + late - off);
           const audio = new Float32Array(n * 2); // all of the left side, then all of the right
           audio.set(cur0.subarray(off, off + n), 0);
           audio.set(cur1.subarray(off, off + n), n);
           const pr = await window.localdaw.fxOfflineProcess(id, audio, bpm, entry.mix ?? 1, rides.get('mix:' + entry.uid)?.flat(), songTempo().curve.flat());
           if (!pr.ok) throw new Error(pr.error || 'process failed');
-          out0.set(pr.audio.subarray(0, n), off);
-          out1.set(pr.audio.subarray(n, n * 2), off);
-          onProgress((fi + (off + n) / frames) / chain.length);
+          const cut = Math.max(0, late - off);
+          if (cut < n) {
+            out0.set(pr.audio.subarray(cut, n), off + cut - late);
+            out1.set(pr.audio.subarray(n + cut, n * 2), off + cut - late);
+          }
+          onProgress((fi + (off + n) / (frames + late)) / chain.length);
         }
         cur0 = out0; cur1 = out1;
       } catch (err) {

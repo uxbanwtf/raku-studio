@@ -722,6 +722,12 @@ fn render_block(st: &mut AudioState, out: &mut [f32], w: &mut Work, meters: &Met
     mix.resize(n * 2, 0.0);
     let beat_now = st.tempo.beat((st.pos + n as i64) as f64); // where automation is at the end of this block
     let any_solo = st.graph.tracks.iter().any(|t| t.soloed);
+    // tracks with RakuTune come last: by then the others are in the mix, and that is
+    // the beat it listens to. Without one, everything runs in the usual order.
+    let listener = |slots: &[FxSlot]| slots.iter().any(|s| !s.bypass && st.insts.get(&s.inst_id).is_some_and(|i| i.listens));
+    let last: Vec<bool> = if st.insts.values().any(|i| i.listens) { st.fx.iter().map(|f| listener(f)).collect() } else { Vec::new() };
+    let is_last = |ti: usize| last.get(ti).copied().unwrap_or(false);
+    fx.has_beat = false;
     st.gains.resize(st.graph.tracks.len(), [0.0; 4]);
     st.levels.resize(st.graph.tracks.len(), 1.0);
 
@@ -730,7 +736,12 @@ fn render_block(st: &mut AudioState, out: &mut [f32], w: &mut Work, meters: &Met
     let step = if st.playing && st.then.is_none() { 1.0 / 64.0 } else { -1.0 / 256.0 };
     st.gate = (gate0 + step * n as f32).clamp(0.0, 1.0);
 
-    for (ti, tr) in st.graph.tracks.iter().enumerate() {
+    let order = (0..st.graph.tracks.len()).filter(|&t| !is_last(t)).chain((0..st.graph.tracks.len()).filter(|&t| is_last(t)));
+    for ti in order {
+        let tr = &st.graph.tracks[ti];
+        if is_last(ti) && !fx.has_beat {
+            hear(fx, mix, n);
+        }
         let on = !tr.muted && (!any_solo || tr.soloed);
         let to = if on {
             pan_gains(ride(&tr.auto_pan, beat_now).unwrap_or(tr.pan), ride(&tr.auto_volume, beat_now).unwrap_or(tr.volume))
@@ -746,13 +757,27 @@ fn render_block(st: &mut AudioState, out: &mut [f32], w: &mut Work, meters: &Met
         track.clear();
         track.resize(n * 2, 0.0);
         if st.playing {
+            // RakuTune needs a moment to work: its track is read that much ahead,
+            // around the corner where a loop ends → [(song position, place in this block, length)]
+            let mut parts = [(st.pos, 0, n), (0, 0, 0)];
+            if is_last(ti) {
+                let ahead: i64 = st.fx[ti].iter().filter(|s| !s.bypass).filter_map(|s| st.insts.get(&s.inst_id)).map(|i| i.ahead()).sum();
+                let from = st.pos + ahead;
+                parts[0].0 = from;
+                if let Some((a, b)) = st.loop_range().filter(|&(a, b)| st.pos < b && b - a > ahead) {
+                    let left = (b - from).clamp(0, n as i64) as usize;
+                    parts = [(from, 0, left), (a + (from + left as i64 - b), left, n - left)];
+                }
+            }
             for c in st.graph.clips.iter().filter(|c| c.track == ti && !c.pad) {
                 let (cs, ce) = (st.tempo.frame(c.start).round() as i64, st.tempo.frame(c.start + c.len).round() as i64);
-                if ce <= st.pos || cs >= st.pos + n as i64 {
-                    continue;
-                }
-                if let Some(b) = st.buffers.get(&c.buffer) {
-                    mix_clip(c, b, cs, ce, st.pos, &st.tempo, track);
+                for (from, at, len) in parts {
+                    if len == 0 || ce <= from || cs >= from + len as i64 {
+                        continue;
+                    }
+                    if let Some(b) = st.buffers.get(&c.buffer) {
+                        mix_clip(c, b, cs, ce, from, &st.tempo, &mut track[at * 2..(at + len) * 2]);
+                    }
                 }
             }
             if gate0 != 1.0 || st.gate != 1.0 {
@@ -804,6 +829,9 @@ fn render_block(st: &mut AudioState, out: &mut [f32], w: &mut Work, meters: &Met
 
     // master chain: whole mix → plugins → master fader. The metronome joins
     // after the plugins so its clicks stay clean.
+    if listener(&st.master_fx) {
+        hear(fx, mix, n);
+    }
     run_fx_chain(&st.master_fx, &st.insts, mix, n, fx, beat_now);
 
     let (g0, g1) = (st.master_gain, ride(&st.graph.auto_master, beat_now).unwrap_or(st.master_vol) as f32);
@@ -830,6 +858,17 @@ fn render_block(st: &mut AudioState, out: &mut [f32], w: &mut Work, meters: &Met
     }
     peak(&meters.master[0], top[0]);
     peak(&meters.master[1], top[1]);
+}
+
+/// what is in the mix so far, as the second input of a plugin that listens to it
+fn hear(fx: &mut FxBuffers, mix: &[f32], n: usize) {
+    fx.ensure(n);
+    fx.has_beat = true;
+    let (l, r) = (fx.beat0.slice(n), fx.beat1.slice(n));
+    for i in 0..n {
+        l[i] = mix[i * 2];
+        r[i] = mix[i * 2 + 1];
+    }
 }
 
 /// Stereo balance: in the middle the sound is untouched; turning to one side
@@ -1350,6 +1389,8 @@ pub struct FxLoad {
     pub has_editor: bool,
     /// false for synths
     pub is_effect: bool,
+    /// samples its sound comes late, where Raku makes up for it
+    pub ahead: u32,
 }
 
 // promises: compute() waits on a worker thread, never on the window's thread
@@ -1384,6 +1425,7 @@ task!(LoadTask, plug::Res<Arc<FxInstance>>, Arc<FxInstance>, FxLoad, |m: plug::R
     num_params: i.num_params.max(0) as u32,
     has_editor: i.has_editor,
     is_effect: i.is_effect,
+    ahead: i.ahead() as u32,
 });
 task!(UnitTask, plug::Res<()>, (), (), |m: plug::Res<()>| m.map_err(fail), |_| ());
 task!(TextTask, String, String, String, Ok, |s| s);
