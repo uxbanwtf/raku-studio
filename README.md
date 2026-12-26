@@ -1,3 +1,5 @@
+<img width="1280" height="640" alt="New Project (3)" src="https://github.com/user-attachments/assets/9bacb0d1-f436-42f3-8135-bb9fec355aae" />
+
 # Raku Studio
 
 **V1.1** — A lightweight digital audio workstation built with Electron.
