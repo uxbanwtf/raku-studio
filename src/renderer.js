@@ -4359,7 +4359,13 @@ function timeAgo(date) {
   return new Date(date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-// ---------- VST plugin browser (scanner only — hosting lands with the native engine) ----------
+// ---------- VST plugin browser ----------
+// the folders you picked: only those are scanned
+function pluginFolders() {
+  try { const l = JSON.parse(localStorage.getItem('raku.vst.customDirs') || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; }
+}
+let vstProgress = null;
+window.localdaw.onVstProgress?.((p) => vstProgress?.(p));
 function showVstBrowser() {
   let vstPlugins = savedPlugins();
   const overlay = document.createElement('div');
@@ -4376,16 +4382,21 @@ function showVstBrowser() {
       <input class="vst-input" id="vst-custom-dir" type="text" placeholder="Add a custom folder (e.g. C:\\VST)…" />
       <button class="btn" id="vst-add-dir" type="button">Add Folder</button>
     </div>
+    <div class="vst-dirs" id="vst-dirs"></div>
     <div class="vst-list" id="vst-list"></div>
     <div class="vst-status" id="vst-status"></div>
   `;
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
-  const close = () => { closeModal(overlay); document.removeEventListener('keydown', onKey, true); };
+  const close = () => { if (scanning) window.localdaw.vstStop(); closeModal(overlay); document.removeEventListener('keydown', onKey, true); };
   const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
   document.addEventListener('keydown', onKey, true);
   overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
 
+  let scanning = false;
+  const scanBtn = modal.querySelector('#vst-rescan');
+  const dirsEl = modal.querySelector('#vst-dirs');
+  const dirInput = modal.querySelector('#vst-custom-dir');
   const listEl = modal.querySelector('#vst-list');
   const statusEl = modal.querySelector('#vst-status');
   const searchEl = modal.querySelector('#vst-search');
@@ -4399,7 +4410,7 @@ function showVstBrowser() {
       empty.className = 'vst-empty';
       empty.textContent = vstPlugins.length
         ? 'No plugins match that filter.'
-        : 'Press Scan to look for the plugins on this computer.';
+        : pluginFolders().length ? 'Press Scan to look for plugins in your folders.' : 'Add the folder your plugins are in, then press Scan.';
       listEl.appendChild(empty);
       return;
     }
@@ -4431,32 +4442,85 @@ function showVstBrowser() {
   };
   searchEl.addEventListener('input', renderList);
 
+  // the folders, in one line that scrolls sideways
+  const renderDirs = () => {
+    const dirs = pluginFolders();
+    dirsEl.replaceChildren(...(dirs.length ? dirs : ['']).map((d) => {
+      const el = document.createElement('span');
+      el.className = 'vst-dir';
+      el.textContent = d || 'No folders added yet';
+      if (d) {
+        const x = document.createElement('button');
+        x.type = 'button'; x.textContent = '×'; x.title = 'Remove this folder'; x.setAttribute('aria-label', 'Remove ' + d);
+        x.addEventListener('click', () => { setDirs(pluginFolders().filter((o) => o !== d)); });
+        el.appendChild(x);
+      }
+      return el;
+    }));
+    scanBtn.disabled = !scanning && !dirs.length;
+    scanBtn.title = scanBtn.disabled ? 'Add a folder first' : '';
+  };
+  const setDirs = (dirs) => {
+    localStorage.setItem('raku.vst.customDirs', JSON.stringify(dirs));
+    renderDirs();
+    if (!vstPlugins.length) renderList();
+  };
+  dirsEl.addEventListener('wheel', (e) => { e.preventDefault(); dirsEl.scrollLeft += e.deltaY || e.deltaX; }, { passive: false });
+  dirsEl.addEventListener('pointerdown', (e) => {
+    if (e.button || e.target.closest('button') || e.offsetY > dirsEl.clientHeight) return; // (below that: the scrollbar)
+    const x0 = e.clientX, from = dirsEl.scrollLeft;
+    const move = (ev) => { dirsEl.scrollLeft = from - (ev.clientX - x0); };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  });
+
+  const addFolder = async () => {
+    const typed = dirInput.value.trim();
+    let picked;
+    if (typed) {
+      const dir = await window.localdaw.vstFolder(typed);
+      if (!dir) { statusEl.textContent = 'There is no such folder'; return; }
+      picked = [dir];
+      dirInput.value = '';
+    } else picked = await window.localdaw.vstPickFolders();
+    if (!picked.length) return;
+    const dirs = pluginFolders();
+    for (const d of picked) if (!dirs.some((o) => o.toLowerCase() === d.toLowerCase())) dirs.push(d);
+    setDirs(dirs);
+    dirsEl.scrollLeft = dirsEl.scrollWidth; // show the new one
+    if (!scanning) statusEl.textContent = '';
+  };
+
+  const plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
   const scan = async () => {
+    if (scanning) { window.localdaw.vstStop(); return; }
+    scanning = true;
+    scanBtn.textContent = 'Stop Scanning';
     statusEl.textContent = 'Scanning…';
-    listEl.innerHTML = '';
-    let custom = [];
-    try { custom = JSON.parse(localStorage.getItem('raku.vst.customDirs') || '[]'); } catch (e) {}
-    const res = await window.localdaw.vstScan(custom);
-    if (!res || !res.ok) {
-      statusEl.textContent = 'Scan failed' + (res && res.error ? `: ${res.error}` : '');
-      return;
+    const mine = vstProgress = (p) => { statusEl.textContent = `Scanning… ${plural(p.found, 'plugin')} found · ${p.at}`; };
+    const t0 = performance.now();
+    const res = await window.localdaw.vstScan(pluginFolders()).catch((e) => ({ ok: false, error: e.message }));
+    if (vstProgress === mine) vstProgress = null;
+    scanning = false;
+    scanBtn.textContent = 'Scan';
+    renderDirs();
+    if (!res.ok) { statusEl.textContent = 'Scan failed' + (res.error ? `: ${res.error}` : ''); return; }
+    if (res.stopped) { // stopped halfway: nothing you already had gets lost
+      const now = new Set(res.plugins.map((p) => p.path.toLowerCase()));
+      vstPlugins = [...res.plugins, ...vstPlugins.filter((p) => !now.has(p.path.toLowerCase()))].sort((a, b) => a.name.localeCompare(b.name) || a.type.localeCompare(b.type));
+      statusEl.textContent = `Stopped. ${plural(res.plugins.length, 'plugin')} found so far`;
+    } else {
+      vstPlugins = res.plugins;
+      statusEl.textContent = `${plural(vstPlugins.length, 'plugin')} found in ${plural(res.scanned.length, 'folder')} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+      if (res.missing.length) statusEl.textContent += ` · not there anymore: ${res.missing.join(', ')}`;
     }
-    vstPlugins = res.plugins;
     localStorage.setItem('raku.vst.list', JSON.stringify(vstPlugins)); // the chain window reads this
-    statusEl.textContent = `${vstPlugins.length} plugin${vstPlugins.length === 1 ? '' : 's'} found in ${res.scanned.length} folder${res.scanned.length === 1 ? '' : 's'}`;
     renderList();
   };
-  modal.querySelector('#vst-rescan').addEventListener('click', scan);
-  modal.querySelector('#vst-add-dir').addEventListener('click', () => {
-    const dir = modal.querySelector('#vst-custom-dir').value.trim();
-    if (!dir) return;
-    let custom = [];
-    try { custom = JSON.parse(localStorage.getItem('raku.vst.customDirs') || '[]'); } catch (e) {}
-    if (!custom.some((d) => d.toLowerCase() === dir.toLowerCase())) custom.push(dir);
-    localStorage.setItem('raku.vst.customDirs', JSON.stringify(custom));
-    modal.querySelector('#vst-custom-dir').value = '';
-    scan();
-  });
+  scanBtn.addEventListener('click', scan);
+  modal.querySelector('#vst-add-dir').addEventListener('click', addFolder);
+  dirInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && dirInput.value.trim()) addFolder(); });
+  renderDirs();
   renderList();
   if (vstPlugins.length) statusEl.textContent = `${vstPlugins.length} plugins from the last scan`;
 }

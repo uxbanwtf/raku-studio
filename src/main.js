@@ -946,70 +946,7 @@ ipcMain.handle('project:recoverAutosave', async () => {
 ipcMain.on('app:dirty', (_e, d) => { appDirty = !!d; });
 ipcMain.on('app:request-close', () => { win.close(); });
 
-// ---------- plugin scanner ----------
-// Runs in small async steps so the window stays smooth while it reads folders.
 const fsp = fs.promises;
-// file header check: 0x8664 = 64-bit, 0x14c = 32-bit (can't load in a 64-bit app)
-async function binaryArch(p) {
-  let fh;
-  try {
-    fh = await fsp.open(p, 'r');
-    const buf = Buffer.alloc(4096);
-    const { bytesRead } = await fh.read(buf, 0, 4096, 0);
-    if (bytesRead < 64 || buf.readUInt16LE(0) !== 0x5A4D) return 'unknown';
-    const pe = buf.readUInt32LE(0x3c);
-    if (pe + 6 > bytesRead) return 'unknown';
-    const machine = buf.readUInt16LE(pe + 4);
-    return machine === 0x8664 ? 'x64' : machine === 0x14c ? 'x86' : 'unknown';
-  } catch (e) {
-    return 'unknown';
-  } finally {
-    await fh?.close().catch(() => {});
-  }
-}
-const isThere = (p) => fsp.access(p).then(() => true, () => false);
-const FORMATS = { '.dll': 'VST2', '.vst3': 'VST3', '.clap': 'CLAP' };
-
-async function walkPlugins(dir, depth, exts, out) {
-  if (depth > 5) return; // don't crawl the whole drive from one deep link
-  let entries;
-  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch (e) { return; }
-  for (const ent of entries) {
-    const full = path.join(dir, ent.name);
-    const ext = path.extname(ent.name).toLowerCase();
-    const name = path.basename(ent.name, path.extname(ent.name));
-    let isDir = ent.isDirectory();
-    if (ent.isSymbolicLink()) { try { isDir = (await fsp.stat(full)).isDirectory(); } catch (e) { continue; } }
-    if (isDir && ext === '.vst3') {
-      // a VST3 can be a folder with the real file inside
-      const x64 = await isThere(path.join(full, 'Contents', 'x86_64-win'));
-      if (exts.includes(ext)) out.push({ name, path: full, type: 'VST3', arch: x64 ? 'x64' : 'x86' });
-    } else if (isDir) {
-      await walkPlugins(full, depth + 1, exts, out);
-    } else if (exts.includes(ext)) {
-      out.push({ name, path: full, type: FORMATS[ext], arch: await binaryArch(full) });
-    }
-  }
-}
-
-// where Windows plugins get installed, and which kind lives there
-const PLUGIN_DIRS = () => {
-  const pf = process.env['ProgramFiles'] || 'C:\\Program Files';
-  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-  const user = path.join(process.env['LOCALAPPDATA'] || '', 'Programs', 'Common');
-  const vst2 = [
-    [pf, 'VSTPlugins'], [pf, 'Common Files', 'VST2'], [pf, 'Common Files', 'VSTPlugins'],
-    [pf, 'Common Files', 'Steinberg', 'Shared Components'], [pf, 'Steinberg', 'VSTPlugins'],
-    [pf86, 'VSTPlugins'], [pf86, 'Common Files', 'VST2'], [pf86, 'Common Files', 'VSTPlugins'], [pf86, 'Steinberg', 'VSTPlugins'],
-  ].map((p) => ({ dir: path.join(...p), exts: ['.dll', '.vst3', '.clap'] }));
-  return [
-    ...vst2,
-    { dir: path.join(pf, 'Common Files', 'VST3'), exts: ['.vst3'] },
-    { dir: path.join(user, 'VST3'), exts: ['.vst3'] },
-    { dir: path.join(pf, 'Common Files', 'CLAP'), exts: ['.clap'] },
-    { dir: path.join(user, 'CLAP'), exts: ['.clap'] },
-  ];
-};
 
 // ---------- drum kits: a folder of sounds, sorted by its subfolders ----------
 const KIT_FILE = /\.(wav|mp3|ogg|flac|m4a|aac|aiff?)$/i;
@@ -1049,28 +986,34 @@ ipcMain.handle('kit:read', answer(async (file) => {
   return { data: await fs.promises.readFile(String(file)) };
 }));
 
-ipcMain.handle('vst:scan', async (_e, customDirs) => {
+// ---------- plugin scanner (plugin-scan.js) ----------
+const { scanPlugins } = require('./plugin-scan.js');
+const isFolder = (p) => fsp.stat(p).then((s) => s.isDirectory(), () => false);
+let pluginScan = null;
+ipcMain.handle('vst:scan', async (_e, folders) => {
   try {
-    const dirs = PLUGIN_DIRS();
-    for (const d of Array.isArray(customDirs) ? customDirs : []) {
-      if (typeof d === 'string' && d) dirs.push({ dir: d, exts: Object.keys(FORMATS) });
-    }
-    const found = [], scanned = [];
-    for (const { dir, exts } of dirs) {
-      if (!(await isThere(dir))) continue;
-      scanned.push(dir);
-      await walkPlugins(dir, 0, exts, found);
-    }
-    const seen = new Set();
-    const plugins = found.filter((p) => {
-      const k = p.path.toLowerCase();
-      return seen.has(k) ? false : seen.add(k);
-    });
-    plugins.sort((a, b) => a.name.localeCompare(b.name) || a.type.localeCompare(b.type));
-    return { ok: true, plugins, scanned };
+    pluginScan?.stop();
+    const scanned = [], missing = [];
+    for (const d of Array.isArray(folders) ? folders : []) if (typeof d === 'string' && d) (await isFolder(d) ? scanned : missing).push(d);
+    if (!scanned.length) return { ok: false, error: missing.length ? 'the folder is not there anymore' : 'add a folder first' };
+    const mine = pluginScan = scanPlugins(scanned, (p) => win?.webContents.send('vst:progress', p));
+    const res = await mine.done;
+    if (pluginScan === mine) pluginScan = null;
+    return { ok: true, ...res, scanned, missing };
   } catch (err) {
-    return { ok: false, error: err.message, plugins: [] };
+    return { ok: false, error: err.message };
   }
+});
+ipcMain.handle('vst:stop', () => { pluginScan?.stop(); });
+// a folder typed in by hand
+ipcMain.handle('vst:folder', async (_e, dir) => {
+  const p = String(dir || '').trim().replace(/^"(.*)"$/, '$1');
+  return path.isAbsolute(p) && await isFolder(p) ? path.resolve(p) : null;
+});
+ipcMain.handle('vst:pickFolders', async () => {
+  const usual = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Common Files', 'VST3'); // where most plugins are
+  const res = await dialog.showOpenDialog(win, { title: 'Choose a Plugin Folder', properties: ['openDirectory', 'multiSelections'], ...(await isFolder(usual) ? { defaultPath: usual } : {}) });
+  return res.canceled ? [] : res.filePaths;
 });
 
 ipcMain.handle('vst:available', async () => ({
