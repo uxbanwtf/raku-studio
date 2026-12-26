@@ -81,7 +81,7 @@ function settle(clip, from) {
 }
 
 // ---------- the BPM box ----------
-const BPM_LOW = 40, BPM_HIGH = 300;
+const BPM_LOW = 0, BPM_HIGH = 300;
 function setBpm(v, fits = null) {
   state.bpm = v;
   if (fits) refit(fits);

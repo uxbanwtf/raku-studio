@@ -184,7 +184,7 @@ function dropOrphans() {
 const autoOf = (el) => { const a = el._auto; return a && autoRow(a.k, AUTO_KINDS[a.k].of ? a.of()?.[AUTO_KINDS[a.k].of] : ''); };
 function controlMenu(e, el, type, get) {
   const row = autoOf(el);
-  popup(e.clientX, e.clientY, row ? [
+  const items = row ? [
     { label: 'Show Automation', fn: () => showAuto(row) },
     autoSwitch(row),
     ...(autoLive(row) ? [] : [{ label: 'Type a Value…', fn: () => typeValue(el, type) }]),
@@ -193,7 +193,13 @@ function controlMenu(e, el, type, get) {
   ] : [
     { label: 'Automate', fn: () => automate(el._auto.k, el._auto.of(), get()) },
     { label: 'Type a Value…', fn: () => typeValue(el, type) },
-  ]);
+  ];
+  const resetVal = el._reset != null ? el._reset : row?.auto?.reset;
+  const setFn = el._set || (row?.auto?.set ? (v) => row.auto.set(v) : null);
+  if (resetVal != null && setFn) {
+    items.splice(items.length - 1, 0, null, { label: 'Reset', fn: () => { pushUndo(); setFn(resetVal); } });
+  }
+  popup(e.clientX, e.clientY, items);
 }
 // true while it moves by itself, so your hand can't
 function autoHeld(el) {

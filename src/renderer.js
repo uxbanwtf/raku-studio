@@ -185,8 +185,8 @@ function takeSnapshot() {
     selectedTrack: state.selectedTrack, selectedClip: state.selectedClip, bpm: state.bpm, rl: window.collab?.mark(),
   });
 }
-function pushUndo(snapshot = takeSnapshot()) {
-  undoStack.push(snapshot);
+function pushUndo(snapshot = takeSnapshot(), label) {
+  undoStack.push({ json: snapshot, time: Date.now(), label });
   if (undoStack.length > 100) undoStack.shift();
   redoStack.length = 0;
   markDirty();
@@ -211,14 +211,81 @@ function applySnapshot(json) {
 function undo() {
   if (!undoStack.length) return flashStatus('Nothing to undo');
   redoStack.push(takeSnapshot());
-  applySnapshot(undoStack.pop());
-  flashStatus('Undo');
+  const entry = undoStack.pop();
+  applySnapshot(typeof entry === 'string' ? entry : entry.json);
+  flashStatus('Undo' + (entry && typeof entry === 'object' && entry.label ? ': ' + entry.label : ''));
 }
 function redo() {
   if (!redoStack.length) return flashStatus('Nothing to redo');
-  undoStack.push(takeSnapshot());
-  applySnapshot(redoStack.pop());
+  const entry = redoStack.pop();
+  const json = typeof entry === 'string' ? entry : entry.json;
+  undoStack.push({ json: takeSnapshot(), time: Date.now(), label: 'Redo' });
+  if (undoStack.length > 100) undoStack.shift();
+  markDirty();
+  applySnapshot(json);
   flashStatus('Redo');
+}
+function undoHistory() {
+  closePopup();
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  const h = document.createElement('h2');
+  h.textContent = 'Undo History';
+  modal.appendChild(h);
+  const list = document.createElement('div');
+  list.className = 'undo-list';
+  let any = false;
+  undoStack.forEach((entry, i) => {
+    any = true;
+    const ago = Math.round((Date.now() - entry.time) / 1000);
+    const when = ago < 60 ? `${ago}s ago` : `${Math.floor(ago / 60)}m ago`;
+    const label = entry.label || 'Change';
+    let color = '';
+    try {
+      const snap = JSON.parse(typeof entry === 'string' ? entry : entry.json);
+      const st = snap.tracks?.[snap.selectedTrack ?? 0];
+      if (st?.color != null) color = TRACK_COLORS[st.color]?.clip || '';
+    } catch (e) {}
+    const row = document.createElement('div');
+    row.className = 'undo-row';
+    row.style.cursor = 'pointer';
+    const chip = document.createElement('span');
+    chip.className = 'undo-chip';
+    chip.style.background = color;
+    const desc = document.createElement('span');
+    desc.className = 'undo-desc';
+    desc.textContent = label;
+    const whenEl = document.createElement('span');
+    whenEl.className = 'undo-when';
+    whenEl.textContent = when;
+    row.append(chip, desc, whenEl);
+    row.addEventListener('click', () => {
+      const target = undoStack[i];
+      const after = undoStack.splice(i + 1);
+      redoStack.unshift(...after.reverse());
+      undoStack.length = i;
+      applySnapshot(typeof target === 'string' ? target : target.json);
+      closeModal(overlay);
+      flashStatus('Restored: ' + (target && typeof target === 'object' && target.label ? target.label : 'Change'));
+    });
+    list.appendChild(row);
+  });
+  if (!any) {
+    const empty = document.createElement('div');
+    empty.style.padding = '12px';
+    empty.textContent = 'Nothing to undo yet.';
+    list.appendChild(empty);
+  }
+  const hint = document.createElement('div');
+  hint.className = 'modal-hint';
+  hint.textContent = 'Click a step to go back to it. Everything after it becomes redo.';
+  modal.appendChild(list);
+  modal.appendChild(hint);
+  overlay.appendChild(modal);
+  overlay.addEventListener('click', () => closeModal(overlay));
+  document.body.appendChild(overlay);
 }
 
 // ===================================================================
@@ -574,7 +641,7 @@ function renderTimeline() {
       view.clips.push({ el, canvas, clip, t: ti, color: track.color, drawn: null });
     });
     row.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
+      e.preventDefault(); e.stopPropagation();
       selectTrack(ti);
       showTrackContextMenu(e.clientX, e.clientY, ti);
     });
@@ -696,7 +763,7 @@ function renderTrackHeaders() {
     el.append(title, controls, mic);
     el.addEventListener('click', () => { selectTrack(ti); if (track.pad) openPad(ti); });
     el.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
+      e.preventDefault(); e.stopPropagation();
       selectTrack(ti);
       showTrackContextMenu(e.clientX, e.clientY, ti);
     });
@@ -840,7 +907,7 @@ function renderMixer() {
       selectTrack(ti);
     });
     strip.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
+      e.preventDefault(); e.stopPropagation();
       selectTrack(ti);
       showTrackContextMenu(e.clientX, e.clientY, ti);
     });
@@ -1458,6 +1525,8 @@ const DRAG_HINT = '. Drag to change (hold Shift for fine moves), right-click to 
 function attachDrag(el, { axis, travel, get, set, text, reset, type, auto }) {
   let d = null;
   el._auto = auto; // see auto.js
+  if (reset != null) el._reset = reset;
+  el._set = set;
   el.classList.add('can-ride');
   el.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
@@ -1770,6 +1839,7 @@ function play() {
   engine.play(state.playheadBeat, taking && countIn ? 4 : 0);
   if (recReady && !recSession) beginTake();
   $('btn-play').classList.add('on');
+  $('btn-play').innerHTML = PAUSE_ICON;
   invalidate();
   window.collab?.played();
 }
@@ -1779,6 +1849,7 @@ function stop(justMe) {
   state.playing = false;
   engine.stop();
   $('btn-play').classList.remove('on');
+  $('btn-play').innerHTML = PLAY_ICON;
   animateMeters();
   if (justMe !== true) window.collab?.stopped();
 }
@@ -2132,6 +2203,7 @@ const MENUS = {
   Edit: () => [
     { label: 'Undo', sc: 'Ctrl+Z', fn: undo },
     { label: 'Redo', sc: 'Ctrl+Y', fn: redo },
+    { label: 'Undo History', sc: 'Ctrl+Shift+Z', fn: undoHistory },
     null,
     { label: 'Cut', sc: 'Ctrl+X', fn: cutSelection },
     { label: 'Copy', sc: 'Ctrl+C', fn: copySelection },
@@ -2885,6 +2957,7 @@ const beatAt = (clientX) => snapBeats(Math.max(0, (clientX - wrapEl.getBoundingC
 // ---------- library: every sound in the project ----------
 let lib = null; // { el, listEl, playing }
 const PLAY_ICON = '<svg width="9" height="10" viewBox="0 0 9 10"><path d="M1 .8v8.4c0 .4.4.6.7.4l6.6-4.2c.3-.2.3-.6 0-.8L1.7.4C1.4.2 1 .4 1 .8z" fill="currentColor"/></svg>';
+const PAUSE_ICON = '<svg width="8" height="10" viewBox="0 0 8 10"><path d="M2 1h2v8H2zM4 1h2v8H4z" fill="currentColor"/></svg>';
 const STOP_ICON = '<svg width="8" height="8" viewBox="0 0 8 8"><rect width="8" height="8" rx="1" fill="currentColor"/></svg>';
 const CLOSE_ICON = '<svg width="8" height="8" viewBox="0 0 10 10"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 const lengthText = (s) => (s < 60 ? s.toFixed(1) + 's' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`);
@@ -3256,6 +3329,7 @@ function showShortcuts() {
     ['Space', 'Play / Stop'], ['R', 'Record / stop recording'],
     ['Ctrl + N / O / S', 'New / Open / Save'], ['Ctrl + E', 'Export'],
     ['Ctrl + Z / Y', 'Undo / Redo'],
+    ['Ctrl + Shift + Z', 'Undo History'],
     ['Ctrl + C / X / V', 'Copy / Cut / Paste clip'], ['Ctrl + D', 'Duplicate clip'],
     ['B', 'Split clip at playhead'],
     ['Del', 'Delete clip or track'],
@@ -3444,7 +3518,7 @@ function endDrag(e) {
   if (d.moved && e.type === 'pointerup') {
     drag.x = e.clientX; drag.y = e.clientY;
     stepDrag(0);
-    undoStack.push(d.undo);
+    pushUndo(d.undo, 'Moved clip');
     if (undoStack.length > 100) undoStack.shift();
     redoStack.length = 0;
     if (d.mode === 'move') for (const g of d.group) settle(g.clip, g.start);
@@ -3470,7 +3544,7 @@ function endDrag(e) {
     if (d.offset === undefined) delete d.clip.offsetSec; else d.clip.offsetSec = d.offset;
     if (d.clip.pad) d.clip.phase = d.phase;
   } else if (d.fresh && e.type === 'pointerup') { // put there with a click
-    pushUndo(d.undo);
+    pushUndo(d.undo, 'Pasted clip');
     engine.refreshEvents();
   }
   if (d.fresh && e.type !== 'pointerup') { // never mind
@@ -3618,13 +3692,15 @@ $('timeline').addEventListener('contextmenu', (e) => {
     selectClip(+clipEl.dataset.t, +clipEl.dataset.c);
     showClipContextMenu(e.clientX, e.clientY, +clipEl.dataset.t, +clipEl.dataset.c);
   } else {
-    popup(e.clientX, e.clientY, [
-      { label: 'Paste here', sc: 'Ctrl+V', fn: () => {
+    const items = [];
+    if (clipboard && clipboard.clips && clipboard.clips.length > 0) {
+      items.push({ label: 'Paste here', sc: 'Ctrl+V', fn: () => {
         const wrap = $('timeline-wrapper');
         const x = e.clientX - wrap.getBoundingClientRect().left + wrap.scrollLeft;
         pasteAtPlayhead(x / state.pxPerBeat);
-      }},
-    ]);
+      }});
+    }
+    if (items.length > 0) popup(e.clientX, e.clientY, items);
   }
 });
 
@@ -4277,6 +4353,7 @@ engine.onEnded = () => {
   if (recSession) stopRecording();
   state.playing = false;
   $('btn-play').classList.remove('on');
+  $('btn-play').innerHTML = PLAY_ICON;
   state.playheadBeat = 0; engine.seek(0);
   updatePlayhead(); updateTimeDisplay(); animateMeters();
 };
