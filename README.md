@@ -14,7 +14,7 @@ Your projects never leave your machine. Everything is stored locally as `.raku` 
 
 | Feature | Screenshot |
 |---------|------------|
-| **Mixer & track strips** — volume, pan, mute, solo, arm, and FX slots per track | ![](src/assets/screenshots/mixer.png) |
+| **Mixer & track strips** — volume, pan, mute, solo, arm, and FX slots per track | <img width="1280" height="640" alt="raku studio daw template" src="https://github.com/user-attachments/assets/30e0157b-1ae0-4cd0-9dfe-7101e12bbe46" /> |
 | **Timeline & clips** — arrange audio clips with waveforms, playhead, and loop range | ![](src/assets/screenshots/timeline.png) |
 | **Piano roll & drum pads** — note grid, pad colors, and instrument plugins per track | ![](src/assets/screenshots/piano-roll.png) |
 | **FX chains (`.rfx`)** — export and import entire mixer track states as presets | ![](src/assets/screenshots/fx-chain.png) |
