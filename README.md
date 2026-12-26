@@ -8,12 +8,15 @@
 
 Raku Studio is a simple, local-first DAW for recording, arranging, and mixing audio. It keeps things straightforward — tracks, clips, plugins, mixer — with no track types or bus routing to get in the way.
 
+Collaborate in realtime: share projects and edit together with others as you work.
+
 Your projects never leave your machine. Everything is stored locally as `.raku` project files.
 
 ## Features
 
 | Feature | Screenshot |
 |---------|------------|
+| **Realtime live collaboration** — share projects and edit together with others in realtime | ![](src/assets/screenshots/collab.png) |
 | **Mixer & track strips** — volume, pan, mute, solo, arm, and FX slots per track | <img width="1280" height="640" alt="raku studio daw template" src="https://github.com/user-attachments/assets/30e0157b-1ae0-4cd0-9dfe-7101e12bbe46" /> |
 | **Timeline & clips** — arrange audio clips with waveforms, playhead, and loop range | ![](src/assets/screenshots/timeline.png) |
 | **Piano roll & drum pads** — note grid, pad colors, and instrument plugins per track | ![](src/assets/screenshots/piano-roll.png) |
