@@ -1544,16 +1544,20 @@ body.booting .startup-card { opacity: 0; transform: translateY(12px) scale(0.985
 /* resize handle on floating windows — drag the bottom-right corner to resize */
 .resize-handle {
   position: absolute; right: 0; bottom: 0;
-  width: 14px; height: 14px;
+  width: 20px; height: 20px;
   cursor: se-resize; touch-action: none; z-index: 2;
+  background: rgba(var(--wash), 0.2);
+  border-radius: 6px;
 }
 .resize-handle::before {
   content: ''; position: absolute;
-  right: 4px; bottom: 4px;
+  right: 7px; bottom: 7px;
   width: 6px; height: 6px;
   border-right: 2px solid var(--text-dim);
   border-bottom: 2px solid var(--text-dim);
+  border-radius: 1px;
 }
+.resize-handle:hover { background: rgba(var(--wash), 0.35); }
 .resize-handle:hover::before { border-color: var(--text-bright); }
 .pad-title { font-size: 13px; color: var(--text-bright); max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pad-space { flex: 1; }
@@ -1677,6 +1681,7 @@ body.booting .startup-card { opacity: 0; transform: translateY(12px) scale(0.985
 .roll-key {
   height: 15px; padding-right: 5px; display: flex; align-items: center; justify-content: flex-end;
   background: #cfcfd2; border-bottom: 1px solid #97979c; border-radius: 0 2px 2px 0; color: #55575f; font-size: 9px; cursor: pointer;
+  transition: background-color 0.16s ease, filter 0.16s ease;
 }
 .roll-key.black { width: 36px; background: #2b2b2e; border-bottom-color: #1c1c1e; }
 .roll-key:hover { filter: brightness(0.93); }

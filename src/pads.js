@@ -142,6 +142,12 @@ function openPad(ti) {
   el.style.left = Math.max(12, Math.min(innerWidth - w - 12, spot.left)) + 'px';
   const maxBottom = Math.max(12, innerHeight - el.offsetHeight - 12);
   el.style.bottom = Math.max(12, Math.min(maxBottom, spot.bottom)) + 'px';
+  // if a saved or computed spot lands any of it off the visible area, pull it back on screen
+  const rr = el.getBoundingClientRect();
+  if (rr.left < 8 || rr.top < 8 || rr.right > innerWidth - 8 || rr.bottom > innerHeight - 8) {
+    const nw = centerWin(el);
+    padSpot = { left: nw.left, bottom: nw.bottom };
+  }
   markOpenPad();
   if (was) startPattern();
 }
