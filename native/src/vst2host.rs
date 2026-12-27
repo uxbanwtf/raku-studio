@@ -47,8 +47,11 @@ unsafe extern "C" fn host_callback(e: *mut AEffect, op: i32, index: i32, value: 
             let p = transport();
             t.sample_pos = p.samples as f64; t.ppq = p.beat; t.tempo = p.bpm;
             t.bar_start = (p.beat / 4.0).floor() * 4.0;
-            // tempo, position, bar start and time signature are valid
-            t.flags = 1 << 9 | 1 << 10 | 1 << 11 | 1 << 13 | if p.playing { 1 } else { 0 };
+            // tempo, position, bar start and time signature are valid.
+            // Report transport as active even when stopped: some plugins
+            // (e.g. Serum) read kVstTransportPlaying as "is the DAW running?"
+            // and declare themselves suspended when it is 0.
+            t.flags = 1 << 0 | 1 << 2 | 1 << 6 | 1 << 7 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 13;
             t as *mut TimeInfo as isize
         }),
         15 => { // resize the window
