@@ -4431,10 +4431,10 @@ function releasePianoKey(key) {
   if (note === undefined) return;
   const target = pianoPlayTarget();
   if (!target) return;
-  const global = !(padWin && padWin.active);
-  if (global) engine.hit(target.padId, target.chan.id, note, 0, false);
+  engine.hit(target.padId, target.chan.id, note, 0, false);
   const el = document.querySelector(`.roll-key[data-key="${note}"]`);
   if (el) el.classList.remove('down');
+  const global = !(padWin && padWin.active);
   if (global && typingDown.size === 0 && globalKeyHint) globalKeyHint.hidden = true;
 }
 
