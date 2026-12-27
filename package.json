@@ -20,6 +20,7 @@
     "appId": "com.localdaw.app",
     "productName": "Raku Studio",
     "files": [
+      "package.json",
       "src/**/*",
       "native/**/*"
     ],

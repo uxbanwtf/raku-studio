@@ -5,8 +5,9 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- version (single source of truth: package.json) ----------
+// single source of truth: package.json (packaged with the app so it always matches the release)
 let APP_VERSION = '1.0.0';
-try { APP_VERSION = require(path.join(app.getAppPath(), 'package.json')).version || APP_VERSION; } catch (_) {}
+try { APP_VERSION = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8')).version || APP_VERSION; } catch (_) {}
 
 // ---------- VST2 native engine (optional — the app works without it) ----------
 // Loaded once; if it's missing or fails to load we degrade gracefully and the
