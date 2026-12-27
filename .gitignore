@@ -36,5 +36,10 @@ npm-debug.log*
 # Research / scratch files (not part of the shipped project)
 PERFORMANCE_RESEARCH.md
 HARDWARE_AUDIT.html
+AUDIT_REPORT.html
 vst_api.rs
 package-lock.json
+
+# Generated audit / report artifacts
+*_report.html
+*audit*.html
