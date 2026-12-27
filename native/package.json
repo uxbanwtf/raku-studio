@@ -1,0 +1,7 @@
+{
+  "name": "raku_vst",
+  "version": "0.1.0",
+  "napi": {
+    "crateDirectory": "."
+  }
+}

@@ -1,6 +1,6 @@
 {
-  "name": "localdaw",
-  "version": "1.1.0",
+  "name": "RakuStudio",
+  "version": "1.1.1",
   "description": "Local-first DAW — your projects never leave your machine.",
   "main": "src/main.js",
   "scripts": {
@@ -12,6 +12,9 @@
   "devDependencies": {
     "electron": "^33.0.0",
     "electron-builder": "^25.1.8"
+  },
+  "napi": {
+    "crateDirectory": "native"
   },
   "build": {
     "appId": "com.localdaw.app",
