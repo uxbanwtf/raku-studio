@@ -648,11 +648,10 @@ fn render(st: &mut AudioState, out: &mut [f32], w: &mut Work, meters: &MeterShar
         }
         let (now, rest) = out.split_at_mut(n * 2);
         out = rest;
-        let has_live_fx = st.fx.iter().flatten().any(|s| !s.bypass)
-            || st.master_fx.iter().any(|s| !s.bypass);
-        // keep the engine running when plugins are loaded so synths like Serum
-        // keep getting process() calls and don't report "DAW suspended processing"
-        if !st.busy() && !has_live_fx && st.click.left == 0 && st.preview.buf.is_none() {
+        // keep the engine running when any plugin is loaded, so synths like
+        // Serum keep getting process() calls and don't report "DAW suspended
+        // processing" when the transport is stopped
+        if !st.busy() && st.insts.is_empty() && st.click.left == 0 && st.preview.buf.is_none() {
             now.fill(0.0);
             continue;
         }
