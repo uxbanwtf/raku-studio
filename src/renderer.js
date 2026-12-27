@@ -4437,7 +4437,7 @@ window.localdaw.onLook?.(async () => { try { await lookAtKnobs(); } finally { wi
 
 // ===== Raku Studio: version, settings, startup screen =====
 // single source of truth: package.json, fetched from the main process
-let VERSION_LABEL = '1.0.0';
+let VERSION_LABEL = '';
 (function loadAppVersion() {
   window.localdaw.appVersion?.().then((r) => { if (r.ok) VERSION_LABEL = r.version; }).catch(() => {});
 })();
