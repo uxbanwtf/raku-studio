@@ -241,6 +241,7 @@ struct Vst3 {
     proc_: ComPtr<IAudioProcessor>,
     ctrl: Option<ComPtr<IEditController>>,
     separate: bool,
+    is_effect: bool,
     links: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
     view: RefCell<Option<ComPtr<IPlugView>>>,
     attached: Cell<bool>,
@@ -386,7 +387,8 @@ pub fn load(path: &str, offline: bool, instrument: bool) -> Res<Loaded> {
         let has_editor = ctrl.is_some();
         let frame = ComWrapper::new(Frame { link: link.clone() }).to_com_ptr::<IPlugFrame>().unwrap();
         Ok(Loaded { name, num_params, has_editor, is_effect, link, plug: Box::new(Vst3 {
-            comp, proc_, ctrl, separate, links, view: RefCell::new(None), attached: Cell::new(false), frame, edits,
+            comp, proc_, ctrl, separate, is_effect, links, view: RefCell::new(None), attached: Cell::new(false), frame,
+            edits,
             audio: Unsafe::new(a), _handler: handler, _host: host, _factory: factory,
         }) })
     }
@@ -407,7 +409,11 @@ impl Vst3 {
                 }
                 a.changes.n.set(n);
             }
-            if b.is_none() && a.changes.n.get() == 0 { return; }
+            if b.is_none() && a.changes.n.get() == 0 {
+                if self.is_effect { return; }   // effects: nothing to do while stopped
+                // instruments: fall through and call process() with 0 frames so synths like Serum
+                // stay alive while the transport is stopped ("DAW suspended processing")
+            }
             let p = transport();
             use ProcessContext_::StatesAndFlags_ as F;
             a.ctx.state = (F::kTempoValid | F::kTimeSigValid | F::kProjectTimeMusicValid | F::kBarPositionValid | F::kContTimeValid) as u32

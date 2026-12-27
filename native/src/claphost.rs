@@ -96,6 +96,7 @@ struct Clap {
     gui: Option<&'static clap_plugin_gui>, params: Option<&'static clap_plugin_params>,
     lat: Option<&'static clap_plugin_latency>,
     state: Option<&'static clap_plugin_state>, timer: Option<&'static clap_plugin_timer_support>,
+    is_effect: bool,
     open: AtomicBool,
     audio: Unsafe<Audio>,
 }
@@ -165,7 +166,7 @@ pub fn load(path: &str, instrument: bool) -> Res<Loaded> {
         let name = { let s = CStr::from_ptr((*pick).name).to_string_lossy().to_string(); if s.is_empty() { file_stem(path) } else { s } };
         Ok(Loaded {
             name, num_params: params.and_then(|e| e.count).map(|f| f(p) as i32).unwrap_or(0), has_editor: gui.is_some(), is_effect, link,
-            plug: Box::new(Clap { p, host, gui, params, lat, state, timer, open: AtomicBool::new(false), audio: Unsafe::new(audio) }),
+            plug: Box::new(Clap { p, host, gui, params, lat, state, timer, is_effect, open: AtomicBool::new(false), audio: Unsafe::new(audio) }),
         })
     }
 }
@@ -266,7 +267,7 @@ impl Plugin for Clap {
         unsafe {
             if !a.started { a.started = (*self.p).start_processing.map(|f| f(self.p)).unwrap_or(true); }
             let pos = transport();
-            let mut t: clap_event_transport = std::mem::zeroed();
+            let mut t: clap_event_transport = unsafe { std::mem::zeroed() };
             t.header.size = std::mem::size_of::<clap_event_transport>() as u32;
             t.header.type_ = CLAP_EVENT_TRANSPORT;
             t.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
@@ -319,11 +320,38 @@ impl Plugin for Clap {
         AUDIO.with(|x| x.set(false));
     }
     fn idle_audio(&self) {
-        if !self.host.link.want_flush.swap(false, SeqCst) { return; }
-        let ein = clap_input_events { ctx: std::ptr::null_mut(), size: Some(no_events), get: Some(no_event) };
-        let eout = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(drop_event) };
-        AUDIO.with(|x| x.set(true));
-        unsafe { if let Some(f) = self.params.and_then(|e| e.flush) { f(self.p, &ein, &eout); } }
-        AUDIO.with(|x| x.set(false));
+        // effects are skipped to save CPU; instruments get a 0-frame process() call so they
+        // stay alive while the transport is stopped (Serum reports "DAW suspended processing"
+        // when the host stops calling process() with no knob changes pending)
+        if !self.is_effect {
+            let ein = clap_input_events { ctx: std::ptr::null_mut(), size: Some(no_events), get: Some(no_event) };
+            let eout = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(drop_event) };
+            let pos = transport();
+            let mut t: clap_event_transport = unsafe { std::mem::zeroed() };
+            t.header.size = std::mem::size_of::<clap_event_transport>() as u32;
+            t.header.type_ = CLAP_EVENT_TRANSPORT;
+            t.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
+                | if pos.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 };
+            t.song_pos_beats = (pos.beat * CLAP_BEATTIME_FACTOR as f64) as i64;
+            t.tempo = pos.bpm;
+            t.bar_number = (pos.beat / 4.0).floor() as i32;
+            t.bar_start = t.bar_number as i64 * 4 * CLAP_BEATTIME_FACTOR;
+            t.tsig_num = 4; t.tsig_denom = 4;
+            let d = clap_process {
+                steady_time: self.audio.get().clock, frames_count: 0, transport: &t,
+                audio_inputs: std::ptr::null_mut(), audio_outputs: std::ptr::null_mut(),
+                audio_inputs_count: 0, audio_outputs_count: 0, in_events: &ein, out_events: &eout,
+            };
+            AUDIO.with(|x| x.set(true));
+            unsafe { if let Some(f) = (*self.p).process { f(self.p, &d); } }
+            AUDIO.with(|x| x.set(false));
+        }
+        if self.host.link.want_flush.swap(false, SeqCst) {
+            let ein = clap_input_events { ctx: std::ptr::null_mut(), size: Some(no_events), get: Some(no_event) };
+            let eout = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(drop_event) };
+            AUDIO.with(|x| x.set(true));
+            unsafe { if let Some(f) = self.params.and_then(|e| e.flush) { f(self.p, &ein, &eout); } }
+            AUDIO.with(|x| x.set(false));
+        }
     }
 }
