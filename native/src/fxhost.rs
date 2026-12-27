@@ -347,8 +347,8 @@ pub fn fx_process(inst: &FxInstance, bufs: &mut FxBuffers, frames: usize) {
     }
     let ni = inst.num_inputs.max(0) as usize;
     let no = inst.num_outputs.max(0) as usize;
-    if ni == 0 || no == 0 {
-        return;
+    if no == 0 {
+        return; // nothing to write into: not an instrument or effect
     }
     unsafe {
         let eff = inst.eff;
