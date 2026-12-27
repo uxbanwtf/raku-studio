@@ -1544,20 +1544,18 @@ body.booting .startup-card { opacity: 0; transform: translateY(12px) scale(0.985
 /* resize handle on floating windows — drag the bottom-right corner to resize */
 .resize-handle {
   position: absolute; right: 0; bottom: 0;
-  width: 20px; height: 20px;
+  width: 14px; height: 14px;
   cursor: se-resize; touch-action: none; z-index: 2;
-  background: rgba(var(--wash), 0.2);
-  border-radius: 6px;
 }
 .resize-handle::before {
   content: ''; position: absolute;
-  right: 7px; bottom: 7px;
+  right: 4px; bottom: 4px;
   width: 6px; height: 6px;
   border-right: 2px solid var(--text-dim);
   border-bottom: 2px solid var(--text-dim);
-  border-radius: 1px;
+  border-bottom-right-radius: 3px;
+  transition: border-color 0.16s ease;
 }
-.resize-handle:hover { background: rgba(var(--wash), 0.35); }
 .resize-handle:hover::before { border-color: var(--text-bright); }
 .pad-title { font-size: 13px; color: var(--text-bright); max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pad-space { flex: 1; }
