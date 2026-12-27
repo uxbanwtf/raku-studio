@@ -1119,3 +1119,48 @@ ipcMain.handle('export:reveal', async (_e, p) => {
   const { shell } = require('electron');
   shell.showItemInFolder(p);
 });
+
+// ---------- MIDI import / export ----------
+ipcMain.handle('midi:pickOpen', async (_e) => {
+  try {
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Import MIDI',
+      defaultPath: app.getPath('documents'),
+      filters: [{ name: 'MIDI File', extensions: ['mid', 'midi'] }, { name: 'All Files', extensions: ['*'] }],
+      properties: ['openFile']
+    });
+    if (res.canceled || !res.filePaths.length) return { ok: false };
+    const p = res.filePaths[0];
+    const data = fs.readFileSync(p);
+    return { ok: true, path: p, name: path.basename(p, path.extname(p)), data: Array.from(data) };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('midi:pickSave', async (_e, { name }) => {
+  try {
+    const dir = path.join(app.getPath('documents'), 'LocalDAW Exports');
+    fs.mkdirSync(dir, { recursive: true });
+    const res = await dialog.showSaveDialog(win, {
+      title: 'Export MIDI',
+      defaultPath: path.join(dir, sanitize(name) + '.mid'),
+      filters: [{ name: 'MIDI File', extensions: ['mid'] }]
+    });
+    if (res.canceled || !res.filePath) return { ok: false };
+    let p = res.filePath;
+    if (!p.toLowerCase().endsWith('.mid')) p += '.mid';
+    return { ok: true, path: p };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('midi:write', async (_e, { path: p, buffer }) => {
+  try {
+    fs.writeFileSync(p, Buffer.from(buffer));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});

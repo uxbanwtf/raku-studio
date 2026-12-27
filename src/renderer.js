@@ -2189,7 +2189,8 @@ function popup(x, y, rows) {
       sc.className = 'sc'; sc.textContent = row.sc;
       el.appendChild(sc);
     }
-    if (row.fn) el.addEventListener('click', () => { closePopup(); row.fn(); });
+    if (row.disabled) { el.classList.add('disabled'); el.style.pointerEvents = 'none'; }
+    else if (row.fn) el.addEventListener('click', () => { closePopup(); row.fn(); });
     menu.appendChild(el);
   });
   document.body.appendChild(menu);
@@ -2209,8 +2210,10 @@ const MENUS = {
     { label: 'Recover Last Autosave', fn: recoverAutosaveProject },
     null,
     { label: 'Import Audio…', fn: importAudioFile },
+    { label: 'Import MIDI…', fn: importMidi },
     null,
     { label: 'Export Audio…', sc: 'Ctrl+E', fn: exportAudio },
+    { label: 'Export MIDI…', fn: exportMidiFile },
     null,
     { label: 'Back to Projects', fn: backToProjects },
   ],
@@ -2361,17 +2364,19 @@ function showTrackContextMenu(x, y, ti) {
 }
 function showClipContextMenu(x, y, ti, ci) {
   const clip = state.tracks[ti].clips[ci];
-  popup(x, y, [
+  const items = [
     ...(clip.pad ? [{ label: 'Open Pad', fn: () => openPad(ti) }] : [clipPropsPanel(clip)]),
     ...(clip.stretch ? [{ label: `Undo Stretch (${Math.round(clip.stretch * 100)}%)`, fn: () => unstretch(clip) }] : []),
     null,
     { label: 'Copy', sc: 'Ctrl+C', fn: () => { selectClip(ti, ci); copySelection(); } },
+    { label: 'Paste', sc: 'Ctrl+V', fn: () => pasteAtPlayhead(clip.start), disabled: !clipboard || !clipboard.clips?.length },
     { label: 'Duplicate', sc: 'Ctrl+D', fn: () => { selectClip(ti, ci); duplicateSelection(); } },
     { label: 'Split at Playhead', sc: 'B', fn: () => { selectClip(ti, ci); splitSelection(); } },
     ...(clip.sample && engine.hasSample(clip.sample) ? [null, { label: 'Trim Silence', fn: () => { selectClip(ti, ci); trimSilence(); } }, bpmRow(ti, clip)] : []),
     null,
     { label: 'Delete', sc: 'Del', fn: () => { selectClip(ti, ci); deleteSelection(); } },
-  ]);
+  ];
+  popup(x, y, items);
 }
 function selectClip(t, c) {
   const clip = state.tracks[t].clips[c];
@@ -2878,6 +2883,232 @@ async function importAudioFile() {
   if (!res.ok) return res.error && flashStatus('Could not open that file: ' + res.error);
   const [f] = res.files;
   await placeSampleClip(new Uint8Array(f.data).buffer, f.name, null, null, f.ext);
+}
+
+// ---------- MIDI: Standard MIDI File (.mid) import / export ----------
+
+// read a variable-length quantity (7 bits per byte, high bit = more follows)
+function readVLU(buf, off) {
+  let val = 0, b;
+  for (let i = 0; i < 4; i++) {
+    b = buf[off++];
+    val = (val << 7) | (b & 0x7f);
+    if (!(b & 0x80)) return { val, off };
+  }
+  return { val, off };
+}
+
+// write a variable-length quantity into a byte array
+function writeVLU(out, val) {
+  const tmp = [];
+  do { tmp.push(val & 0x7f); val >>= 7; } while (val > 0);
+  for (let i = tmp.length - 1; i >= 0; i--) {
+    out.push(i > 0 ? tmp[i] | 0x80 : tmp[i]);
+  }
+}
+
+// parse SMF bytes into { ticksPerBeat, bpm, tracks: [{ name, notes: [{ t, d, k, v }] }] }
+function parseMidi(data) {
+  const buf = new Uint8Array(data);
+  let off = 0;
+  const peekStr = (n) => String.fromCharCode(...buf.slice(off, off + n));
+  const readU16 = () => (buf[off] << 8) | buf[off + 1];
+  const readU32 = () => (buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3];
+
+  if (peekStr(4) !== 'MThd') throw new Error('Not a MIDI file');
+  off += 4;
+  const hdrLen = readU32(); off += 4;
+  const format = readU16(); off += 2;
+  const ntracks = readU16(); off += 2;
+  const division = readU16(); off += 2;
+  const ticksPerBeat = division & 0x8000 ? 960 : division; // SMPTE unsupported: default
+
+  const tracks = [];
+  for (let i = 0; i < ntracks; i++) {
+    if (peekStr(4) !== 'MTrk') throw new Error('Bad MTrk chunk');
+    off += 4;
+    const trkLen = readU32(); off += 4;
+    const end = off + trkLen;
+    let absTime = 0, lastStatus = 0;
+    const notesOn = new Map(); // channel*128+key -> { tick, vel }
+    const notes = []; // { t, d, k, v }
+    let name = 'MIDI Track';
+
+    while (off < end) {
+      const { val: delta, off: noff } = readVLU(buf, off);
+      absTime += delta;
+      off = noff;
+      let status = buf[off];
+      if (status & 0x80) { off++; lastStatus = status; }
+      if ((status & 0xf0) === 0xf0) {
+        if (status === 0xff) { // meta event
+          const metaType = buf[off++];
+          const { val: metaLen, off: mloff } = readVLU(buf, off);
+          off = mloff;
+          if (metaType === 0x2f) break; // end of track
+          if (metaType === 0x03) { name = String.fromCharCode(...buf.slice(off, off + metaLen)); }
+          if (metaType === 0x51 && metaLen >= 3) { // tempo
+            const usPerBeat = (buf[off] << 16) | (buf[off + 1] << 8) | buf[off + 2];
+            const bpm = 60000000 / usPerBeat;
+            state.bpm = bpm;
+          }
+          off += metaLen;
+        } else if (status === 0xf0 || status === 0xf7) { // sysex
+          const { val: syxLen, off: syloff } = readVLU(buf, off);
+          off = syloff + syxLen;
+        } else {
+          off++; // skip unknown system byte
+        }
+      } else {
+        const channel = status & 0x0f;
+        const type = status & 0xf0;
+        let d1, d2;
+        if (type === 0xc0 || type === 0xd0) { d1 = buf[off++]; }
+        else { d1 = buf[off++]; d2 = buf[off++]; }
+        if (type === 0x80) { // note off
+          const k = notesOn.get(channel * 128 + d1);
+          if (k) { notes.push({ t: k.t / ticksPerBeat, d: (absTime - k.t) / ticksPerBeat, k: d1, v: k.v }); notesOn.delete(channel * 128 + d1); }
+        } else if (type === 0x90) { // note on / off
+          if (d2 === 0) { // note on with vel 0 = note off
+            const k = notesOn.get(channel * 128 + d1);
+            if (k) { notes.push({ t: k.t / ticksPerBeat, d: (absTime - k.t) / ticksPerBeat, k: d1, v: k.v }); notesOn.delete(channel * 128 + d1); }
+          } else {
+            notesOn.set(channel * 128 + d1, { t: absTime, v: d2 / 127 });
+          }
+        } else if (type === 0xc0) { // program change: set track name hint
+          if (!name || name === 'MIDI Track') name = 'MIDI Ch ' + (channel + 1);
+        }
+      }
+    }
+    // close any still-open notes at end of track
+    for (const [ck, k] of notesOn) { notes.push({ t: k.t / ticksPerBeat, d: 1 / ticksPerBeat, k: ck % 128, v: k.v }); }
+    if (notes.length) tracks.push({ name, notes });
+  }
+  return { ticksPerBeat, tracks };
+}
+
+async function importMidi() {
+  const res = await window.localdaw.midiPickOpen();
+  if (!res.ok) return res.error && flashStatus('Could not open that file: ' + res.error);
+  try {
+    const parsed = parseMidi(res.data);
+    pushUndo();
+    let added = 0;
+    for (const trk of parsed.tracks) {
+      const track = { name: trk.name || 'MIDI Track', color: state.tracks.length % 8, volume: 0.8, pan: 0, muted: false, soloed: false, armed: false, fx: [], pad: { id: newSlotId(), bars: 1, chans: [] }, clips: [] };
+      const chan = { id: newSlotId(), name: trk.name, vol: 1, pan: 0, muted: false, color: 0, notes: [], plugin: false };
+      track.pad.chans.push(chan);
+      // find the span of notes to size the pad
+      if (trk.notes.length) {
+        const last = Math.max(...trk.notes.map((n) => n.t + n.d));
+        track.pad.bars = Math.ceil(last / 4) || 1;
+        chan.notes = trk.notes.map((n) => ({ ...n }));
+        track.clips.push({ name: trk.name, pad: true, start: 0, len: track.pad.bars * 4, phase: 0, seed: 1 });
+      }
+      state.tracks.push(track);
+      added++;
+    }
+    state.selectedTrack = state.tracks.length - 1;
+    state.selectedClip = null;
+    renderTrackHeaders(); renderTimeline(); renderMixer();
+    engine.syncAll(state);
+    invalidate();
+    flashStatus(`Imported ${added} MIDI track${added !== 1 ? 's' : ''}`);
+  } catch (err) {
+    flashStatus('Could not read MIDI file: ' + err.message);
+  }
+}
+
+async function exportMidiFile() {
+  const mtracks = state.tracks.filter((t) => t.pad && t.pad.chans.some((c) => c.notes.length));
+  if (!mtracks.length) return flashStatus('No MIDI notes to export');
+  try {
+    const res = await window.localdaw.midiPickSave(state.projectName || 'Raku Project');
+    if (!res.ok) return;
+    const midiBytes = buildMidi(mtracks, 960);
+    const writeRes = await window.localdaw.midiWrite(res.path, Array.from(midiBytes));
+    if (!writeRes.ok) return flashStatus('Could not write MIDI file: ' + writeRes.error);
+    flashStatus(`Exported ${mtracks.length} MIDI track${mtracks.length !== 1 ? 's' : ''}`);
+  } catch (err) {
+    flashStatus('Could not export MIDI: ' + err.message);
+  }
+}
+
+function buildMidi(tracks, tpb) {
+  const out = [];
+  const wr = (b) => out.push(b);
+  const wrStr = (s) => { for (let i = 0; i < s.length; i++) wr(s.charCodeAt(i)); };
+  const wrU16 = (v) => { wr(v >> 8); wr(v & 0xff); };
+  const wrU32 = (v) => { wr(v >> 24); wr((v >> 16) & 0xff); wr((v >> 8) & 0xff); wr(v & 0xff); };
+
+  // MThd
+  wrStr('MThd'); wrU32(6); wrU16(1); wrU16(tracks.length); wrU16(tpb);
+  // tempo meta event (microseconds per beat)
+  const usPerBeat = Math.round(60000000 / state.bpm);
+  const tempoTrack = [];
+  writeVLU(tempoTrack, 0); // delta 0
+  tempoTrack.push(0xff, 0x51, 3);
+  tempoTrack.push((usPerBeat >> 16) & 0xff, (usPerBeat >> 8) & 0xff, usPerBeat & 0xff);
+  writeVLU(tempoTrack, 0);
+  tempoTrack.push(0xff, 0x2f, 0); // end of track
+  // MTrk: tempo track
+  wrStr('MTrk'); wrU32(tempoTrack.length); out.push(...tempoTrack);
+
+  for (const track of tracks) {
+    const events = [];
+    const addEvent = (delta, ...bytes) => { writeVLU(events, delta); events.push(...bytes); };
+    let lastTick = 0;
+
+    // track name meta
+    const nameBytes = new TextEncoder().encode(track.name || 'MIDI Track');
+    addEvent(0, 0xff, 0x03, nameBytes.length, ...nameBytes);
+
+    // program change per channel
+    const chans = track.pad.chans.filter((c) => c.notes.length);
+    chans.forEach((c, i) => {
+      addEvent(0, 0xc0 | i, 0); // program 0 on channel i
+    });
+
+    // collect all note on/off events
+    const noteEvents = [];
+    chans.forEach((c, ci) => {
+      c.notes.forEach((n) => {
+        const onTick = Math.round(n.t * tpb);
+        const offTick = Math.round((n.t + n.d) * tpb);
+        const vel = Math.round((n.v || 0.8) * 127);
+        noteEvents.push({ tick: onTick, type: 0x90 | ci, key: n.k, vel });
+        noteEvents.push({ tick: offTick, type: 0x80 | ci, key: n.k, vel: 0 });
+      });
+    });
+    noteEvents.sort((a, b) => a.tick - b.tick);
+
+    for (const ev of noteEvents) {
+      addEvent(ev.tick - lastTick, ev.type, ev.key, ev.vel);
+      lastTick = ev.tick;
+    }
+
+    // end of track
+    addEvent(0, 0xff, 0x2f, 0);
+
+    wrStr('MTrk'); wrU32(events.length); out.push(...events);
+  }
+
+  return new Uint8Array(out);
+}
+
+async function exportMidiFile() {
+  const mtracks = state.tracks.filter((t) => t.pad && t.pad.chans.some((c) => c.notes.length));
+  if (!mtracks.length) return flashStatus('No MIDI notes to export');
+  try {
+    const res = await window.localdaw.midiPickSave({ name: state.projectName || 'Raku Project' });
+    if (!res.ok) return;
+    const midiBytes = buildMidi(mtracks, 960);
+    const writeRes = await window.localdaw.midiWrite({ path: res.path, buffer: Array.from(midiBytes) });
+    if (!writeRes.ok) return flashStatus('Could not write MIDI file: ' + writeRes.error);
+    flashStatus(`Exported ${mtracks.length} MIDI track${mtracks.length !== 1 ? 's' : ''}`);
+  } catch (err) {
+    flashStatus('Could not export MIDI: ' + err.message);
+  }
 }
 
 // decode a sound and remember it; returns its id, or null

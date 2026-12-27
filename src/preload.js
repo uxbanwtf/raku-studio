@@ -45,6 +45,10 @@ contextBridge.exposeInMainWorld('localdaw', {
   exportPick: (name, ext, dir) => ipcRenderer.invoke('export:pick', { name, ext, dir }),
   exportWrite: (path, buffer) => ipcRenderer.invoke('export:write', { path, buffer }),
   exportReveal: (path) => ipcRenderer.invoke('export:reveal', path),
+  // MIDI import / export
+  midiPickOpen: () => ipcRenderer.invoke('midi:pickOpen'),
+  midiPickSave: (name) => ipcRenderer.invoke('midi:pickSave', { name }),
+  midiWrite: (path, buffer) => ipcRenderer.invoke('midi:write', { path, buffer }),
   importAudio: (many) => ipcRenderer.invoke('audio:import', { many: !!many }),
   // drum kits: folders with sounds
   kitPick: () => ipcRenderer.invoke('kit:pick'),
