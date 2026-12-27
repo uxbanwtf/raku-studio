@@ -48,7 +48,7 @@ unsafe extern "C" fn host_callback(e: *mut AEffect, op: i32, index: i32, value: 
             t.sample_pos = p.samples as f64; t.ppq = p.beat; t.tempo = p.bpm;
             t.bar_start = (p.beat / 4.0).floor() * 4.0;
             // tempo, position, bar start and time signature are valid
-            t.flags = 1 << 9 | 1 << 10 | 1 << 11 | 1 << 13 | if p.playing { 1 << 1 } else { 0 };
+            t.flags = 1 << 9 | 1 << 10 | 1 << 11 | 1 << 13 | if p.playing { 1 } else { 0 };
             t as *mut TimeInfo as isize
         }),
         15 => { // resize the window
@@ -58,17 +58,17 @@ unsafe extern "C" fn host_callback(e: *mut AEffect, op: i32, index: i32, value: 
         16 => SRATE as isize,
         17 => MAX_BLOCK as isize,
         23 => if on_plugin_thread() { 1 } else { 2 },
-        32 | 33 => { // vendor / product name
+        27 | 28 => { // vendor / product name
             if !ptr.is_null() { std::ptr::copy_nonoverlapping(b"Raku Studio\0".as_ptr(), ptr as *mut u8, 12); }
             1
         }
-        34 => 1000,
-        37 => { // can do?
+        32 => { // can do?
             if ptr.is_null() { return 0; }
             matches!(CStr::from_ptr(ptr as *const _).to_bytes(),
                 b"sendVstTimeInfo" | b"sizeWindow" | b"supplyIdle" | b"startStopProcess" | b"sendVstEvents" | b"sendVstMidiEvent") as isize
         }
-        38 => 1, // English
+        33 => 1, // language: English
+        34 => 1, // openWindow: supported
         6 | 42 | 43 | 44 => 1,
         _ => 0,
     }
@@ -123,7 +123,8 @@ pub fn load(path: &str) -> Res<Loaded> {
         v.d(0, 0, 0, std::ptr::null_mut(), 0.0);              // open
         v.d(10, 0, 0, std::ptr::null_mut(), SRATE as f32);    // sample rate
         v.d(11, 0, MAX_BLOCK as isize, std::ptr::null_mut(), 0.0);
-        v.d(12, 0, 1, std::ptr::null_mut(), 0.0);             // on
+        v.d(12, 0, 0, std::ptr::null_mut(), 0.0);             // mains off
+        v.d(12, 0, 1, std::ptr::null_mut(), 0.0);             // mains on
         v.d(71, 0, 0, std::ptr::null_mut(), 0.0);             // start processing
         let mut buf = [0u8; 256];
         v.d(45, 0, 0, buf.as_mut_ptr() as *mut c_void, 0.0);
