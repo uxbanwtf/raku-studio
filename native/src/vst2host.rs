@@ -50,8 +50,10 @@ unsafe extern "C" fn host_callback(e: *mut AEffect, op: i32, index: i32, value: 
             // tempo, position, bar start and time signature are valid.
             // Report transport as active even when stopped: some plugins
             // (e.g. Serum) read kVstTransportPlaying as "is the DAW running?"
-            // and declare themselves suspended when it is 0.
-            t.flags = 1 << 0 | 1 << 2 | 1 << 6 | 1 << 7 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 13;
+            // and declare themselves suspended when it is 0. Match the shared
+            // vsthost.rs flags (1539 = playing | cycleActive | sigValid |
+            // smpteValid) plus the extra valid flags.
+            t.flags = 1 << 0 | 1 << 1 | 1 << 2 | 1 << 6 | 1 << 7 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 13;
             t as *mut TimeInfo as isize
         }),
         15 => { // resize the window
