@@ -749,7 +749,7 @@ const appRoot = path.join(__dirname, '..');
 const seenFile = () => path.join(app.getPath('userData'), 'updates.json'); // { this copy of the app: change }
 // (a folder with the same name that was made anew is another copy)
 const thisCopy = () => { if (newer.installed) return 'installed ' + newer.installed; try { return [appRoot, Math.round(fs.statSync(__dirname).birthtimeMs), BUILT_ON.slice(0, 7)].join('|'); } catch (_) { return appRoot; } };
-const inApp = (name) => /^(src\/.+|native\/[^/]+\.node)$/.test(name); // what an installed app consists of
+const inApp = (name) => /^(src\/.+|native\/[^/]+\.node|package\.json)$/.test(name); // what an installed app consists of
 const readSeen = () => { try { return JSON.parse(fs.readFileSync(seenFile(), 'utf8')) || {}; } catch (_) { return {}; } };
 async function askGithub(what) {
   const res = await require('electron').net.fetch(`https://api.github.com/repos/${GITHUB}/${what}`, {
