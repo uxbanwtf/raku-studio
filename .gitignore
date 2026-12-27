@@ -4,8 +4,6 @@ node_modules/
 # Build outputs
 dist/
 native/target/
-native/*.node
-native/raku_vst.node
 native/*.dll
 native/*.pdb
 
