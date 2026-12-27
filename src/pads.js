@@ -810,11 +810,21 @@ function drawRoll(chan0, pad) {
   wrap.style.setProperty('--c', PAD_COLORS[chan0.color % PAD_COLORS.length]);
   const keys = document.createElement('div');
   keys.className = 'roll-keys';
+  const showLabels = typeof pianoKeyLabelsOn === 'undefined' ? true : pianoKeyLabelsOn;
   for (let k = KEY_HI; k >= KEY_LO; k--) {
     const d = document.createElement('div');
     d.className = 'roll-key' + (isBlack(k) ? ' black' : '');
     d.dataset.key = k;
-    if (k % 12 === 0) d.textContent = noteName(k);
+    const isC = k % 12 === 0;
+    let html = '';
+    if (showLabels) {
+      const ck = typeof computerKeyForNote === 'function' ? computerKeyForNote(k) : null;
+      if (ck) html = `<span class="rk-key">${ck.toUpperCase()}</span>${isC ? ' <span class="rk-note">' + noteName(k) + '</span>' : ''}`;
+      else if (isC) html = `<span class="rk-note">${noteName(k)}</span>`;
+    } else if (isC) {
+      html = `<span class="rk-note">${noteName(k)}</span>`;
+    }
+    d.innerHTML = html;
     keys.appendChild(d);
   }
   const grid = document.createElement('div');

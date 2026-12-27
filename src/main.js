@@ -259,14 +259,14 @@ function createWindow() {
       win.webContents.send('app:look');
       return;
     }
-    dialog.showMessageBox(win, {
+    showDialog({
       type: 'warning',
       title: 'Unsaved Changes',
       message: 'Save changes before closing?',
       buttons: ['Save', 'Discard', 'Cancel'],
       defaultId: 0,
       cancelId: 2,
-    }).then(({ response }) => {
+    }).then((response) => {
       if (response === 1) { forceQuit = true; win.close(); }
       else if (response === 0) win.webContents.send('app:request-save');
     });
@@ -275,6 +275,24 @@ function createWindow() {
 
 let appDirty = false, editorsOpen = false, looked = false;
 ipcMain.on('app:editors', (_e, on) => { editorsOpen = !!on; });
+
+// ---------- custom dialogs: Raku's own modals instead of Windows popups ----------
+const pendingDialogs = new Map(); // id -> { resolve, reject }
+let dialogId = 0;
+ipcMain.on('app:dialog-response', (_e, { id, buttonIndex }) => {
+  const d = pendingDialogs.get(id);
+  if (!d) return;
+  pendingDialogs.delete(id);
+  d.resolve(buttonIndex);
+});
+function showDialog(opts) {
+  return new Promise((resolve) => {
+    const id = ++dialogId;
+    pendingDialogs.set(id, { resolve });
+    if (!win) { resolve(-1); return; } // no window: cancel the dialog
+    win.webContents.send('app:dialog', { id, ...opts });
+  });
+}
 
 // ---------- window buttons ----------
 ipcMain.handle('win:state', () => ({ maximized: win.isMaximized() }));
@@ -310,7 +328,7 @@ function startLiveReload() {
       if (asking) return;
       if (appDirty) {
         asking = true;
-        const { response } = await dialog.showMessageBox(win, {
+        const response = await showDialog({
           type: 'question',
           title: 'Live Reload',
           message: 'The app code changed. Reload now?',
@@ -488,7 +506,7 @@ ipcMain.handle('project:pickPath', async (_e, { name, near }) => {
     // always the right ending: without it the project would not show up when opening
     const p = res.filePath.replace(/(\.raku|(\.localdaw)?\.json)$/i, '') + EXT;
     if (p.toLowerCase() !== res.filePath.toLowerCase() && fs.existsSync(p)) {
-      const { response } = await dialog.showMessageBox(win, { type: 'warning', title: 'Save Project', message: path.basename(p, EXT) + ' already exists. Replace it?', buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1 });
+      const response = await showDialog({ type: 'warning', title: 'Save Project', message: path.basename(p, EXT) + ' already exists. Replace it?', buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1 });
       if (response !== 0) return { ok: false };
     }
     return { ok: true, path: p };
@@ -674,12 +692,7 @@ ipcMain.handle('project:open', async () => {
 });
 
 ipcMain.handle('project:about', async () => {
-  await dialog.showMessageBox(win, {
-    type: 'info',
-    title: 'About Raku Studio',
-    message: 'Raku Studio v' + APP_VERSION,
-    detail: 'Local-first DAW — your projects never leave your machine.\nNo accounts, no cloud, no subscriptions.'
-  });
+  win?.webContents.send('app:about');
 });
 
 // ---------- startup project screen: list + open by path ----------
@@ -869,7 +882,7 @@ ipcMain.handle('app:update', async () => {
       const stamp = new Date(), two = (n) => String(n).padStart(2, '0');
       const backup = path.join(appRoot, '_backup_before_update', `${stamp.getFullYear()}-${two(stamp.getMonth() + 1)}-${two(stamp.getDate())} ${two(stamp.getHours())}.${two(stamp.getMinutes())}.${two(stamp.getSeconds())}`);
       if (mine.length) {
-        const { response } = await dialog.showMessageBox(win, {
+        const response = await showDialog({
           type: 'warning', title: 'Update', message: 'You have changes that are not on GitHub yet.',
           detail: `The update replaces ${mine.length === 1 ? 'this file' : 'these files'}:\n${mine.slice(0, 12).join('\n')}${mine.length > 12 ? `\nand ${mine.length - 12} more` : ''}\n\nTo keep your changes, cancel and upload them first. A copy also goes to the folder _backup_before_update.`,
           buttons: ['Update Anyway', 'Cancel'], defaultId: 1, cancelId: 1,
@@ -894,7 +907,7 @@ ipcMain.handle('app:update', async () => {
         for (const f of put) try { if (f.had) putFile(f.at, fs.readFileSync(f.had)); else fs.rmSync(f.at, { force: true }); } catch (_) {}
         throw plain('Could not write the new files: ' + e.message + '. Nothing was changed');
       }
-      if (more) await dialog.showMessageBox(win, { type: 'info', title: 'Update', message: 'One more step for this update', detail: 'Close Raku after it restarts, then type this in the terminal:\n\nnpm.cmd install' });
+      if (more) await showDialog({ type: 'info', title: 'Update', message: 'One more step for this update', detail: 'Close Raku after it restarts, then type this in the terminal:\n\nnpm.cmd install', buttons: ['OK'] });
     }
     if (!newer.installed) remember(u.last.sha);
     done = true;
@@ -910,10 +923,10 @@ ipcMain.handle('app:update', async () => {
     return say(err);
   } finally { if (!done) setTimeout(() => { updating = false; }, 1500); }
 });
-ipcMain.handle('app:askSave', async () => (await dialog.showMessageBox(win, {
+ipcMain.handle('app:askSave', async () => showDialog({
   type: 'question', title: 'Update', message: 'Save your project first?', detail: 'Raku restarts to finish the update.',
   buttons: ['Save', 'Don’t Save', 'Cancel'], defaultId: 0, cancelId: 2,
-})).response);
+}));
 // moved-aside files from the last update are free now
 app.whenReady().then(() => setTimeout(() => {
   for (const dir of ['native', 'src', 'src/vendor', 'src/assets', 'src/plugins']) try {

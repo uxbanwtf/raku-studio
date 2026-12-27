@@ -2709,7 +2709,7 @@ function freshProject(path) {
 // load parsed project JSON into state + UI; returns sample restore stats
 async function applyProjectData(data, path) {
   if (!Array.isArray(data?.tracks)) throw new Error('this is not a Raku project');
-  closeChain(); closeLibrary(); closePad();
+  closeChain(); closeLibrary(); releaseTypingKeys(); closePad();
   state.tracks = data.tracks || [];
   state.library = [];
   state.masterFx = Array.isArray(data.masterFx) ? data.masterFx : [];
@@ -2802,7 +2802,7 @@ async function recoverAutosaveProject() {
 function newProject() {
   if (window.collab?.mayLeave() === false) return;
   if (state.dirty && !confirm('Discard unsaved changes?')) return;
-  closeChain(); closeLibrary(); closePad();
+  closeChain(); closeLibrary(); releaseTypingKeys(); closePad();
   state.masterFx = [];
   state.library = [];
   state.tracks = [{ name: 'Track 1', color: undefined, volume: 0.8, pan: 0, muted: false, soloed: false, armed: false, clips: [] }];
@@ -4071,13 +4071,217 @@ function spaceKey() {
 // pressed while a plugin's own window is in front
 window.localdaw.onSpace?.(() => { if (!document.body.classList.contains('startup') && !document.querySelector('.modal-overlay:not(.closing)')) spaceKey(); });
 
+// ---------- customizable keybinds ----------
+// Every app shortcut and every piano-roll typing key is an entry here.
+// The effective key can be overridden in Settings → Keybinds (saved to
+// localStorage as raku.keybinds / raku.pianoKeys). The first entry whose
+// combo matches wins, so two actions on the same key = a conflict, which
+// Settings reports and points at both actions.
+function parseCombo(str) {
+  const c = { key: '', ctrl: false, shift: false, alt: false };
+  for (const p of String(str).toLowerCase().split('+')) {
+    if (p === 'ctrl') c.ctrl = true;
+    else if (p === 'shift') c.shift = true;
+    else if (p === 'alt') c.alt = true;
+    else c.key = p;
+  }
+  return c;
+}
+function comboKey(e) {
+  let k = e.key.toLowerCase();
+  if (e.key === ' ') k = ' ';
+  return k;
+}
+function comboMatches(e, c) {
+  return comboKey(e) === c.key
+    && e.ctrlKey === c.ctrl
+    && e.shiftKey === c.shift
+    && e.altKey === c.alt;
+}
+
+let keybindOverrides = {}; // actionId -> combo string (localStorage raku.keybinds)
+try { keybindOverrides = JSON.parse(localStorage.getItem('raku.keybinds') || '{}'); } catch (e) {}
+let pianoKeyMap = {};      // physical key -> midi note, filled after TYPING_KEYS loads (raku.pianoKeys)
+let pianoKeyLabelsOn = localStorage.getItem('raku.pianoKeyLabels') !== 'off'; // default on: show key labels
+let capturingId = null;    // app entry id being reassigned
+let capturingNote = null;  // piano note being reassigned (visual piano)
+let captureBuffer = { ctrl: false, shift: false, alt: false, key: '' }; // combo being built during capture
+
+function applyPreset(name) {
+  const p = KB_PRESETS[name];
+  if (!p) return;
+  keybindOverrides = {};
+  pianoKeyMap = { ...p.piano };
+  localStorage.setItem('raku.keybinds', JSON.stringify(keybindOverrides));
+  localStorage.setItem('raku.pianoKeys', JSON.stringify(pianoKeyMap));
+  localStorage.setItem('raku.kbPreset', name);
+  kbPreset = name;
+}
+
+function computerKeyForNote(note) {
+  for (const [key, n] of Object.entries(pianoKeyMap)) if (n === note) return key;
+  return null;
+}
+
+function effectiveCombo(entry) {
+  const ov = keybindOverrides[entry.id];
+  return ov ? parseCombo(ov) : entry.default;
+}
+
+function kbApp(id, label, def, run) {
+  return { id, label, category: 'app', default: parseCombo(def), run: (e) => { e.preventDefault(); run(e); } };
+}
+function kbPiano(key, note) {
+  return {
+    id: 'piano:' + key, label: noteName(note),
+    category: 'piano', default: { key: key.toLowerCase() }, note,
+    run: (e) => { e.preventDefault(); triggerPianoNote(comboKey(e)); }
+  };
+}
+// app commands only; piano entries are appended right after TYPING_KEYS is defined
+const KB_ENTRIES = [
+  kbApp('playStop', 'Play / stop', ' ', spaceKey),
+  kbApp('newProject', 'New project', 'ctrl+n', newProject),
+  kbApp('openProject', 'Open project', 'ctrl+o', openProject),
+  kbApp('saveProject', 'Save project', 'ctrl+s', () => saveProject(false)),
+  kbApp('saveAs', 'Save project as', 'ctrl+shift+s', () => saveProject(true)),
+  kbApp('exportAudio', 'Export audio', 'ctrl+e', exportAudio),
+  kbApp('undo', 'Undo', 'ctrl+z', undo),
+  kbApp('redo', 'Redo', 'ctrl+y', redo),
+  kbApp('redoShiftZ', 'Redo (Ctrl+Shift+Z)', 'ctrl+shift+z', redo),
+  kbApp('copy', 'Copy', 'ctrl+c', copySelection),
+  kbApp('cut', 'Cut', 'ctrl+x', cutSelection),
+  kbApp('paste', 'Paste', 'ctrl+v', pasteAtPlayhead),
+  kbApp('duplicate', 'Duplicate', 'ctrl+d', duplicateSelection),
+  kbApp('addTrack', 'Add track', 'ctrl+t', addTrack),
+  kbApp('toggleLoop', 'Loop on/off', 'ctrl+l', () => { state.loop = !state.loop; $('btn-loop').classList.toggle('on', state.loop); engine.setLoop(state.loop, state.loopRange); renderRuler(); }),
+  kbApp('deleteBackspace', 'Delete', 'backspace', () => { if (!padWin?.active) deleteSelection(); }),
+  kbApp('deleteDel', 'Delete', 'delete', () => { if (!padWin?.active) deleteSelection(); }),
+  kbApp('split', 'Split at playhead', 'ctrl+b', splitSelection),
+  kbApp('mute', 'Mute track', 'ctrl+m', () => { const t = state.tracks[state.selectedTrack]; if (t) toggleMute(t); }),
+  kbApp('solo', 'Solo track', 'alt+s', () => { const t = state.tracks[state.selectedTrack]; if (t) toggleSolo(t); }),
+  kbApp('record', 'Record', 'ctrl+r', (e) => { if (!e.repeat && !document.body.classList.contains('startup')) recordKey(); }),
+];
+
+let globalKeyHint = null; // small on-screen note label when playing globally (no roll open)
+function ensureGlobalKeyHint() {
+  if (!globalKeyHint) {
+    globalKeyHint = document.createElement('span');
+    globalKeyHint.id = 'global-key-hint';
+    globalKeyHint.className = 'global-key-hint';
+    globalKeyHint.hidden = true;
+    const midiPod = $('pod-midi');
+    if (midiPod) midiPod.appendChild(globalKeyHint);
+  }
+  return globalKeyHint;
+}
+
+function triggerPianoNote(key) {
+  const note = pianoKeyMap[key];
+  if (note === undefined) return;
+  const target = pianoPlayTarget();
+  if (!target) return;
+  const global = !(padWin && padWin.active);
+  if (!typingDown.get(key)) {
+    typingDown.set(key, true);
+    engine.hit(target.padId, target.chan.id, note, 0.8, true);
+    const el = document.querySelector(`.roll-key[data-key="${note}"]`);
+    if (el) el.classList.add('down');
+    if (global) {
+      const hint = ensureGlobalKeyHint();
+      hint.textContent = noteName(note) + ' ' + (computerKeyForNote(note) || '').toUpperCase();
+      hint.hidden = false;
+    }
+  }
+}
+function releasePianoKey(key) {
+  typingDown.delete(key);
+  const note = pianoKeyMap[key];
+  if (note === undefined) return;
+  const target = pianoPlayTarget();
+  if (!target) return;
+  const global = !(padWin && padWin.active);
+  if (global) engine.hit(target.padId, target.chan.id, note, 0, false);
+  const el = document.querySelector(`.roll-key[data-key="${note}"]`);
+  if (el) el.classList.remove('down');
+  if (global && typingDown.size === 0 && globalKeyHint) globalKeyHint.hidden = true;
+}
+
+function runKeybind(e) {
+  for (const entry of KB_ENTRIES) {
+    if (comboMatches(e, effectiveCombo(entry))) {
+      entry.run(e);
+      return true;
+    }
+  }
+  return false;
+}
+
+function comboLabel(c) {
+  return (c.ctrl ? 'ctrl+' : '') + (c.shift ? 'shift+' : '') + (c.alt ? 'alt+' : '') + c.key.toUpperCase();
+}
+
+// save the combo currently being built during capture
+function finishCapture() {
+  const combo = (captureBuffer.ctrl ? 'ctrl+' : '') + (captureBuffer.shift ? 'shift+' : '') + (captureBuffer.alt ? 'alt+':'') + captureBuffer.key;
+  if (capturingId) {
+    keybindOverrides[capturingId] = combo;
+    localStorage.setItem('raku.keybinds', JSON.stringify(keybindOverrides));
+  } else if (capturingNote !== null) {
+    pianoKeyMap[captureBuffer.key] = capturingNote;
+    localStorage.setItem('raku.pianoKeys', JSON.stringify(pianoKeyMap));
+  }
+  capturingId = null; capturingNote = null;
+  captureBuffer = { ctrl: false, shift: false, alt: false, key: '' };
+  showSettings();
+}
+
+// find combos used by more than one effective entry → conflicts
+function keybindConflicts() {
+  const byCombo = {};
+  for (const entry of KB_ENTRIES) {
+    const c = effectiveCombo(entry);
+    const s = (c.ctrl ? 'ctrl+' : '') + (c.shift ? 'shift+' : '') + (c.alt ? 'alt+' : '') + c.key;
+    (byCombo[s] = byCombo[s] || []).push(entry);
+  }
+  return Object.entries(byCombo).filter(([, list]) => list.length > 1);
+}
+
 // ---------- keyboard shortcuts ----------
 document.addEventListener('keydown', (e) => {
   const tag = e.target.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  // while reassigning a keybind: build the combo, then Enter saves, Escape cancels
+  if (capturingId || capturingNote !== null) {
+    e.preventDefault(); e.stopImmediatePropagation();
+    captureBuffer.ctrl = !!e.ctrlKey;
+    captureBuffer.shift = !!e.shiftKey;
+    captureBuffer.alt = !!e.altKey;
+    if (e.key === 'Enter') {
+      if (!captureBuffer.key) { capturingId = null; capturingNote = null; showSettings(); return; }
+      finishCapture();
+      return;
+    }
+    if (e.key === 'Escape') { capturingId = null; capturingNote = null; captureBuffer = { ctrl: false, shift: false, alt: false, key: '' }; showSettings(); return; }
+    const modKeys = ['control', 'shift', 'alt', 'meta'];
+    if (modKeys.includes(e.key)) { renderKeybindsList(); renderPianoKeyboard(); return; }
+    captureBuffer.key = comboKey(e);
+    renderKeybindsList(); renderPianoKeyboard();
+    return;
+  }
   const k = e.key.toLowerCase();
 
-  // a modal is up — don't drive the transport behind it
+  // typing keyboard plays the instrument anywhere in the DAW — even while
+  // tweaking plugin settings or with the piano roll closed — as long as an
+  // instrument plugin exists. Modifiers (ctrl+s, space, …) still fall through
+  // to the normal shortcuts below.
+  const noMod = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+  if (noMod && pianoKeyMap[k] !== undefined && hasInstrumentPlugin()) {
+    triggerPianoNote(k);
+    return;
+  }
+
+  // a modal is up — don't drive the transport behind it (piano already fired above)
   const overlayOpen = document.querySelector('.modal-overlay:not(.closing)');
   if (overlayOpen) {
     if (e.key === 'Escape' && !overlayOpen.querySelector('.export-bar')) {
@@ -4087,51 +4291,71 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
+  if (runKeybind(e)) return;
+
   if (e.key === 'Escape') {
     if (padPick) return closePadPicker();
-    if (padWin && !openPopup && !chainWin && !lib && !eqWin) return closePad();
-    closePopup(); closeChain(); closeLibrary(); closeEq(); state.selectedClip = null; syncTrackUi(); return; }
-  if (e.ctrlKey) {
-    switch (k) {
-      case 'n': e.preventDefault(); newProject(); return;
-      case 'o': e.preventDefault(); openProject(); return;
-      case 's': e.preventDefault(); saveProject(e.shiftKey); return;
-      case 'e': e.preventDefault(); exportAudio(); return;
-      case 'z': e.preventDefault(); e.shiftKey ? redo() : undo(); return;
-      case 'y': e.preventDefault(); redo(); return;
-      case 'c': e.preventDefault(); copySelection(); return;
-      case 'x': e.preventDefault(); cutSelection(); return;
-      case 'v': e.preventDefault(); pasteAtPlayhead(); return;
-      case 'd': e.preventDefault(); duplicateSelection(); return;
-      case 't': e.preventDefault(); addTrack(); return;
-      case 'l': e.preventDefault(); state.loop = !state.loop;
-        $('btn-loop').classList.toggle('on', state.loop);
-        engine.setLoop(state.loop, state.loopRange); renderRuler(); return;
-    }
-    return;
-  }
-  if (e.key === ' ') { e.preventDefault(); spaceKey(); return; }
-  if (e.key === 'Delete' || e.key === 'Backspace') {
-    e.preventDefault();
-    if (!padWin?.active) deleteSelection(); // never the track while you work on its pad
-    return;
-  }
-  if (k === 'b') { splitSelection(); return; }
-  if (k === 'm') {
-    const t = state.tracks[state.selectedTrack];
-    if (t) toggleMute(t);
-    return;
-  }
-  if (k === 's') {
-    const t = state.tracks[state.selectedTrack];
-    if (t) toggleSolo(t);
-    return;
-  }
-  if (k === 'r') {
-    if (!e.repeat && !document.body.classList.contains('startup')) recordKey();
-    return;
+    if (typingDown.size > 0) { releaseTypingKeys(); return; } // release sustained notes, don't close pad mid-performance
+    if (padWin && !openPopup && !chainWin && !lib && !eqWin) { releaseTypingKeys(); return closePad(); }
+    closePopup(); closeChain(); closeLibrary(); closeEq(); state.selectedClip = null; syncTrackUi(); return;
   }
 });
+
+// ---------- typing keyboard: note map + keyup release ----------
+// FL Studio typing keyboard piano roll mapping (MIDI note numbers):
+//   Top row:    Q  W  E  R  T  Y  U  I  O  P   -> C5 D5 E5 F5 G5 A5 B5 C6 D6 E6
+//   Number row:  2  3     5  6  7  8  9  0     -> C#5 D#5   F#5 G#5 A#5 C#6 D#6 F6
+//   Middle row:  A  S  D  F  G  H  J  K  L     -> C4 D4 E4 F4 G4 A4 B4 C5 D5
+//   Bottom row:  Z  X  C  V  B  N  M           -> C3 D3 E3 F3 G3 A3 B3
+const TYPING_KEYS = {
+  z: 48, x: 50, c: 52, v: 53, b: 55, n: 57, m: 59,
+  a: 60, s: 62, d: 64, f: 65, g: 67, h: 69, j: 71, k: 72, l: 74,
+  q: 72, w: 74, e: 76, r: 77, t: 79, y: 81, u: 83, i: 84, o: 86, p: 88,
+  '2': 73, '3': 75, '5': 78, '6': 80, '7': 82, '8': 85, '9': 87, '0': 89,
+};
+pianoKeyMap = { ...TYPING_KEYS };
+try { pianoKeyMap = { ...TYPING_KEYS, ...JSON.parse(localStorage.getItem('raku.pianoKeys') || '{}') }; } catch (e) {}
+KB_ENTRIES.push(...Object.entries(TYPING_KEYS).map(([key, note]) => kbPiano(key, note)));
+// alternative piano layouts — three presets for different playing preferences
+const LINEAR_KEYS = {
+  z: 48, x: 50, c: 52, v: 53, b: 55, n: 57, m: 59,
+  a: 60, s: 62, d: 64, f: 65, g: 67, h: 69, j: 71, k: 72, l: 74,
+  q: 76, w: 77, e: 79, r: 81, t: 83, y: 84, u: 86, i: 88, o: 89, p: 91
+};
+const MINIMAL_KEYS = {
+  z: 48, x: 50, c: 52, v: 53, b: 55, n: 57, m: 59
+};
+// keybind presets — snapshots you can switch between (defined here so TYPING_KEYS is loaded)
+const KB_PRESETS = {
+  'standard': { name: 'Standard', piano: { ...TYPING_KEYS } },
+  'linear':   { name: 'Linear',   piano: { ...LINEAR_KEYS } },
+  'minimal':  { name: 'Minimal',  piano: { ...MINIMAL_KEYS } }
+};
+let kbPreset = localStorage.getItem('raku.kbPreset') || 'standard';
+const typingDown = new Map(); // keys held by typing keyboard, so keyup always releases
+
+document.addEventListener('keyup', (e) => {
+  const tag = e.target.tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  const k = e.key.toLowerCase();
+  if (pianoKeyMap[k] !== undefined && typingDown.get(k)) releasePianoKey(k);
+});
+
+// release all typing keys when the window loses focus
+addEventListener('blur', () => {
+  for (const [k] of typingDown) releasePianoKey(k);
+});
+
+function releaseTypingKeys() {
+  for (const [k] of typingDown) {
+    const note = pianoKeyMap[k];
+    typingDown.delete(k);
+    const target = pianoPlayTarget();
+    if (target) engine.hit(target.padId, target.chan.id, note, 0, false);
+    const el = document.querySelector(`.roll-key[data-key="${note}"]`);
+    if (el) el.classList.remove('down');
+  }
+}
 
 // ---------- themes (colors at the top of styles.css) ----------
 // the bar above plugin windows is drawn by the engine: tell it the colors
@@ -4311,6 +4535,32 @@ function midiAllOff() {
   if (c) for (const k of midiDown) engine.hit(padWin.id, c.id, k, 0, false);
   midiDown.clear();
   const el = $('midi-light'); if (el) el.classList.remove('on');
+}
+// does any pad channel have an instrument plugin loaded?
+function hasInstrumentPlugin() {
+  for (const t of state.tracks) {
+    if (!t?.pad) continue;
+    for (const c of t.pad.chans) if (c.plugin) return true;
+  }
+  return false;
+}
+// first instrument channel (has a plugin) across all pads — target for global piano
+function firstInstrumentChan() {
+  for (const t of state.tracks) {
+    if (!t?.pad) continue;
+    const c = t.pad.chans.find((x) => x.plugin);
+    if (c) return { padId: t.pad.id, chan: c };
+  }
+  return null;
+}
+// where the typing keyboard plays: the open piano roll's channel, or globally
+// the first instrument channel once a plugin + piano roll both exist
+function pianoPlayTarget() {
+  if (padWin) {
+    const c = rollChan();
+    if (c) return { padId: padWin.id, chan: c };
+  }
+  return firstInstrumentChan();
 }
 function rollChan() {
   if (!padWin) return null;
@@ -4627,9 +4877,61 @@ function showVstBrowser() {
 }
 
 // ---------- settings & about ----------
-function showSettings() {
+// ---------- custom dialogs: Raku's own modals instead of Windows popups ----------
+window.localdaw.onDialog?.((d) => {
+  const { id, type, title, message, detail, buttons, defaultId = 0, cancelId = null } = d;
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
+  const typeColor = type === 'warning' ? 'var(--amber)' : type === 'error' ? 'var(--red)' : type === 'question' ? 'var(--green)' : 'var(--text-bright)';
+  const btns = buttons.map((label, i) => {
+    const isDefault = i === defaultId;
+    const isCancel = cancelId !== null && i === cancelId;
+    return `<button type="button" class="btn ${isDefault ? 'btn-default' : ''} ${isCancel ? 'btn-cancel' : ''}" data-idx="${i}">${label}</button>`;
+  }).join('');
+  overlay.innerHTML = `
+    <div class="modal dialog-modal">
+      <h2 style="color:${typeColor}">${title}</h2>
+      <div class="dialog-message">${message}</div>
+      ${detail ? `<div class="dialog-detail">${detail}</div>` : ''}
+      <div class="dialog-buttons">${btns}</div>
+    </div>`;
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) { if (cancelId !== null) answerDialog(cancelId); closeModal(overlay); } });
+  document.body.appendChild(overlay);
+  const answerDialog = (idx) => { closeModal(overlay); window.localdaw.dialogResponse?.(id, idx); };
+  overlay.querySelectorAll('.dialog-buttons button').forEach((b) => {
+    b.addEventListener('click', () => answerDialog(Number(b.dataset.idx)));
+  });
+  // focus the default button
+  const defBtn = overlay.querySelector(`.dialog-buttons button[data-idx="${defaultId}"]`);
+  if (defBtn) defBtn.focus();
+});
+
+// show the about box as a Raku modal
+window.localdaw.onAbout?.(showAbout);
+function showAbout() {
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal dialog-modal">
+      <h2 style="color:var(--green)">About Raku Studio</h2>
+      <div class="dialog-message">Raku Studio v${VERSION_LABEL}</div>
+      <div class="dialog-detail">Local-first DAW — your projects never leave your machine.<br>No accounts, no cloud, no subscriptions.</div>
+      <div class="dialog-buttons"><button type="button" class="btn btn-default" data-idx="0">OK</button></div>
+    </div>`;
+  const answerDialog = (idx) => { closeModal(overlay); };
+  overlay.querySelectorAll('.dialog-buttons button').forEach((b) => {
+    b.addEventListener('click', () => answerDialog(Number(b.dataset.idx)));
+  });
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(overlay); });
+  document.body.appendChild(overlay);
+  overlay.querySelector('.dialog-buttons button').focus();
+}
+
+function showSettings() {
+  // re-renderable: drop any previous settings overlay so captures refresh cleanly
+  document.querySelectorAll('.modal-overlay.settings-overlay').forEach((x) => x.remove());
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay settings-overlay';
   const modal = document.createElement('div');
   modal.className = 'modal settings-modal';
   modal.innerHTML = `
@@ -4655,13 +4957,27 @@ function showSettings() {
     <div class="settings-row">
       <div class="settings-label">Autosave</div>
       <div class="settings-field">
-        <label class="toggle"><input type="checkbox" id="set-autosave" ${autosaveEnabled() ? 'checked' : ''}/> Every 2 minutes while there are unsaved changes</label>
+        <label class="toggle switch"><input type="checkbox" id="set-autosave" ${autosaveEnabled() ? 'checked' : ''}/><span class="switch-slider"></span> Every 2 minutes while there are unsaved changes</label>
       </div>
     </div>
     <div class="settings-row">
       <div class="settings-label">CPU &amp; RAM</div>
       <div class="settings-field">
-        <label class="toggle"><input type="checkbox" id="set-cpuram" ${cpuRamEnabled() ? 'checked' : ''}/> Show CPU and RAM usage in the corner</label>
+        <label class="toggle switch"><input type="checkbox" id="set-cpuram" ${cpuRamEnabled() ? 'checked' : ''}/><span class="switch-slider"></span> Show CPU and RAM usage in the corner</label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-label">Piano roll keys</div>
+      <div class="settings-field">
+        <label class="toggle switch"><input type="checkbox" id="set-pianolabels" ${pianoKeyLabelsOn ? 'checked' : ''}/><span class="switch-slider"></span> Show computer keys on the piano roll keys (e.g. Z plays C3)</label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-label">Keybinds</div>
+      <div class="settings-field keybind-section">
+        <div class="preset-row"><span style="opacity:0.7;font-size:11px">Preset:</span> <span id="kb-preset-wrap"></span></div>
+        <div class="piano-wrap"><div id="piano-keyboard"></div></div>
+        <div id="keybinds-list"></div>
       </div>
     </div>
     <div class="settings-about">
@@ -4683,6 +4999,17 @@ function showSettings() {
     localStorage.setItem('raku.cpuRam', cpuramBox.checked ? 'on' : 'off');
     perfShow(cpuramBox.checked); // show / hide the corner counter right away
   });
+  const pianolabelsBox = modal.querySelector('#set-pianolabels');
+  pianolabelsBox.addEventListener('change', () => {
+    pianoKeyLabelsOn = pianolabelsBox.checked;
+    localStorage.setItem('raku.pianoKeyLabels', pianoKeyLabelsOn ? 'on' : 'off');
+    if (padWin && padWin.active) drawPadWindow(); // redraw the roll with / without labels
+  });
+
+  renderKeybindsList();
+  const presetWrap = modal.querySelector('#kb-preset-wrap');
+  presetWrap.appendChild(renderPresetDropdown());
+  renderPianoKeyboard();
 
   // a new change on GitHub that this copy doesn't have yet is an update
   const updBtn = modal.querySelector('#upd-check');
@@ -4719,6 +5046,114 @@ function showSettings() {
     }
     updBtn.disabled = false;
   });
+}
+
+// render the keybinds list inside Settings. Conflicts are shown inline on the
+// actual row (red dot + tooltip), not in a separate list.
+function renderKeybindsList() {
+  const container = document.getElementById('keybinds-list');
+  if (!container) return;
+  const conflicts = keybindConflicts();
+  const conflicted = new Set();   // entry ids that share a combo
+  const conflictWith = new Map(); // entry id -> names of the other entries sharing it
+  for (const [combo, list] of conflicts) {
+    for (const entry of list) {
+      conflicted.add(entry.id);
+      const others = list.filter((x) => x.id !== entry.id).map((x) => x.label).join(', ');
+      conflictWith.set(entry.id, others);
+    }
+  }
+  container.innerHTML = '';
+  for (const entry of KB_ENTRIES.filter((e) => e.category === 'app')) {
+    const isConflict = conflicted.has(entry.id);
+    const row = document.createElement('div');
+    row.className = 'keybind-row' + (isConflict ? ' conflict' : '');
+    const label = document.createElement('span');
+    label.className = 'keybind-label';
+    label.textContent = entry.label;
+    if (isConflict) label.title = 'Shares key with: ' + conflictWith.get(entry.id);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'keybind-btn' + (capturingId === entry.id ? ' capturing' : '') + (isConflict ? ' conflict' : '');
+    if (capturingId === entry.id) btn.textContent = 'Press combo, then ⏎';
+    else btn.textContent = comboLabel(effectiveCombo(entry));
+    btn.dataset.id = entry.id;
+    btn.addEventListener('click', () => { capturingId = entry.id; renderKeybindsList(); renderPianoKeyboard(); });
+    const cat = document.createElement('span');
+    cat.className = 'keybind-cat';
+    cat.textContent = 'app';
+    row.append(label, btn, cat);
+    container.appendChild(row);
+  }
+}
+
+// visual piano keyboard: shows which computer key plays each note.
+// click a key to reassign it (press combo, then ⏎).
+function renderPianoKeyboard() {
+  const container = document.getElementById('piano-keyboard');
+  if (!container) return;
+  const conflicts = keybindConflicts();
+  const conflictedIds = new Set();
+  for (const [, list] of conflicts) for (const e of list) conflictedIds.add(e.id);
+  const LO = 48, HI = 84; // C3 … C6
+  const whiteKeys = [];
+  for (let k = LO; k <= HI; k++) if (!isBlackPiano(k)) whiteKeys.push(k);
+  container.innerHTML = '';
+  container.style.position = 'relative';
+  const whiteWrap = document.createElement('div');
+  whiteWrap.className = 'piano-whites';
+  for (const k of whiteKeys) {
+    const d = document.createElement('div');
+    d.className = 'piano-key white';
+    d.dataset.note = k;
+    const ck = computerKeyForNote(k);
+    const label = document.createElement('span');
+    label.className = 'piano-key-label';
+    label.textContent = ck ? ck.toUpperCase() : '';
+    d.appendChild(label);
+    const entries = KB_ENTRIES.filter((e) => e.category === 'piano' && e.note === k);
+    const conflicted = entries.some((e) => conflictedIds.has(e.id));
+    if (conflicted) d.classList.add('conflict');
+    if (capturingNote === k) d.classList.add('capturing');
+    d.addEventListener('click', () => { capturingNote = k; renderKeybindsList(); renderPianoKeyboard(); });
+    whiteWrap.appendChild(d);
+  }
+  container.appendChild(whiteWrap);
+  for (let k = LO; k <= HI; k++) {
+    if (!isBlackPiano(k)) continue;
+    const below = document.querySelector(`.piano-key.white[data-note="${k - 1}"]`);
+    const above = document.querySelector(`.piano-key.white[data-note="${k + 1}"]`);
+    if (!below || !above) continue;
+    const black = document.createElement('div');
+    black.className = 'piano-key black';
+    black.dataset.note = k;
+    const ck = computerKeyForNote(k);
+    black.textContent = ck ? ck.toUpperCase() : '';
+    black.style.left = (below.offsetLeft + below.offsetWidth / 2 - 9) + 'px';
+    const entries = KB_ENTRIES.filter((e) => e.category === 'piano' && e.note === k);
+    const conflicted = entries.some((e) => conflictedIds.has(e.id));
+    if (conflicted) black.classList.add('conflict');
+    if (capturingNote === k) black.classList.add('capturing');
+    black.addEventListener('click', () => { capturingNote = k; renderKeybindsList(); renderPianoKeyboard(); });
+    container.appendChild(black);
+  }
+}
+
+function isBlackPiano(k) { return [1, 3, 6, 8, 10].includes(k % 12); }
+
+// preset dropdown for the keybinds section
+function renderPresetDropdown() {
+  const sel = document.createElement('select');
+  sel.id = 'kb-preset';
+  sel.className = 'btn preset-select';
+  for (const [id, p] of Object.entries(KB_PRESETS)) {
+    const o = document.createElement('option');
+    o.value = id; o.textContent = p.name;
+    if (id === kbPreset) o.selected = true;
+    sel.appendChild(o);
+  }
+  sel.addEventListener('change', () => { applyPreset(sel.value); renderKeybindsList(); renderPianoKeyboard(); });
+  return sel;
 }
 
 // ---------- updates ----------
@@ -4789,7 +5224,7 @@ function backToProjects() {
   stop();
   if (recReady) recordOff();
   document.body.classList.add('startup');
-  closeLibrary(); closeChain(); closeEq(); closePad(); syncMic();
+  closeLibrary(); closeChain(); closeEq(); releaseTypingKeys(); closePad(); syncMic();
   fillStartupList();
   flashStatus('Pick a project');
 }
