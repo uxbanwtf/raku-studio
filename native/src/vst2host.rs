@@ -48,12 +48,11 @@ unsafe extern "C" fn host_callback(e: *mut AEffect, op: i32, index: i32, value: 
             t.sample_pos = p.samples as f64; t.ppq = p.beat; t.tempo = p.bpm;
             t.bar_start = (p.beat / 4.0).floor() * 4.0;
             // tempo, position, bar start and time signature are valid.
-            // Report transport as active even when stopped: some plugins
-            // (e.g. Serum) read kVstTransportPlaying as "is the DAW running?"
-            // and declare themselves suspended when it is 0. Match the shared
-            // vsthost.rs flags (1539 = playing | cycleActive | sigValid |
-            // smpteValid) plus the extra valid flags.
-            t.flags = 1 << 0 | 1 << 1 | 1 << 2 | 1 << 6 | 1 << 7 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 13;
+            // Always report transport as active so synths like Serum don't
+            // declare themselves "DAW suspended processing" when stopped.
+            // Matches the shared vsthost.rs flags (1539 = playing, cycle,
+            // ppq-pos valid, tempo valid).
+            t.flags = 1539;
             t as *mut TimeInfo as isize
         }),
         15 => { // resize the window
@@ -67,10 +66,19 @@ unsafe extern "C" fn host_callback(e: *mut AEffect, op: i32, index: i32, value: 
             if !ptr.is_null() { std::ptr::copy_nonoverlapping(b"Raku Studio\0".as_ptr(), ptr as *mut u8, 12); }
             1
         }
+        2 => 1, // audioMasterCurrentId
+        14 => 0, // audioMasterNeedIdle
+        29 => 1, // audioMasterGetVendorVersion
         32 => { // can do?
             if ptr.is_null() { return 0; }
             matches!(CStr::from_ptr(ptr as *const _).to_bytes(),
-                b"sendVstTimeInfo" | b"sizeWindow" | b"supplyIdle" | b"startStopProcess" | b"sendVstEvents" | b"sendVstMidiEvent") as isize
+                b"sendVstEvents" | b"sendVstMidiEvent" | b"sendVstTimeInfo"
+                | b"receiveVstEvents" | b"receiveVstMidiEvent" | b"receiveVstTimeInfo"
+                | b"supplyIdle" | b"reportConnectionChanges" | b"acceptIOChanges"
+                | b"startStopProcess" | b"supportShell" | b"shellCategory"
+                | b"sizeWindow" | b"offline" | b"openFileSelector" | b"closeFileSelector"
+                | b"editFile" | b"ioChanged" | b"numAutomatableParameters"
+                | b"parameterQuantization" | b"getProgress") as isize
         }
         33 => 1, // language: English
         34 => 1, // openWindow: supported

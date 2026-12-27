@@ -648,12 +648,12 @@ fn render(st: &mut AudioState, out: &mut [f32], w: &mut Work, meters: &MeterShar
         }
         let (now, rest) = out.split_at_mut(n * 2);
         out = rest;
-        // keep the engine running when any plugin is loaded, so synths like
-        // Serum keep getting process() calls and don't report "DAW suspended
-        // processing" when the transport is stopped
-        if !st.busy() && st.insts.is_empty() && st.click.left == 0 && st.preview.buf.is_none() {
-            now.fill(0.0);
-            continue;
+        // always run the FX chain so synths like Serum keep getting process()
+        // calls even when the transport is stopped — otherwise Serum reports
+        // "DAW suspended processing"
+        if !st.busy() && st.click.left == 0 && st.preview.buf.is_none() {
+            // nothing playing and nothing scheduled: still run the chain so
+            // loaded plugins (synths) keep receiving process() calls
         }
         let beat = st.beat();
         plug::set_transport(beat, st.tempo.bpm(beat), st.playing, st.pos);
