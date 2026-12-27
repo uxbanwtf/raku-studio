@@ -2,7 +2,7 @@
 
 # Raku Studio
 
-**V1.1.1** — A lightweight digital audio workstation built with Electron.
+**V1.1.2** — A lightweight digital audio workstation built with Electron.
 
 ## About
 
