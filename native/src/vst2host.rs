@@ -130,7 +130,7 @@ pub fn load(path: &str) -> Res<Loaded> {
         buf[255] = 0;
         let mut name = CStr::from_ptr(buf.as_ptr() as *const _).to_string_lossy().trim().to_string();
         if name.is_empty() { name = file_stem(path); }
-        let is_effect = (*e).flags & IS_SYNTH == 0 && (*e).num_inputs > 0 && (*e).num_outputs > 0;
+        let is_effect = (*e).num_inputs > 0 && (*e).num_outputs > 0;
         Ok(Loaded { name, num_params: (*e).num_params, has_editor: (*e).flags & HAS_EDITOR != 0, is_effect, link, plug: Box::new(v) })
     }
 }
