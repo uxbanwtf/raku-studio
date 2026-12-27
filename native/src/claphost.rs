@@ -99,6 +99,7 @@ struct Clap {
     is_effect: bool,
     open: AtomicBool,
     audio: Unsafe<Audio>,
+    idle_counter: Cell<u32>,
 }
 unsafe impl Send for Clap {}
 unsafe impl Sync for Clap {}
@@ -166,7 +167,7 @@ pub fn load(path: &str, instrument: bool) -> Res<Loaded> {
         let name = { let s = CStr::from_ptr((*pick).name).to_string_lossy().to_string(); if s.is_empty() { file_stem(path) } else { s } };
         Ok(Loaded {
             name, num_params: params.and_then(|e| e.count).map(|f| f(p) as i32).unwrap_or(0), has_editor: gui.is_some(), is_effect, link,
-            plug: Box::new(Clap { p, host, gui, params, lat, state, timer, is_effect, open: AtomicBool::new(false), audio: Unsafe::new(audio) }),
+            plug: Box::new(Clap { p, host, gui, params, lat, state, timer, is_effect, open: AtomicBool::new(false), audio: Unsafe::new(audio), idle_counter: Cell::new(0) }),
         })
     }
 }
@@ -320,32 +321,23 @@ impl Plugin for Clap {
         AUDIO.with(|x| x.set(false));
     }
     fn idle_audio(&self) {
-        // effects are skipped to save CPU; instruments get a 0-frame process() call so they
-        // stay alive while the transport is stopped (Serum reports "DAW suspended processing"
-        // when the host stops calling process() with no knob changes pending)
-        if !self.is_effect {
-            let ein = clap_input_events { ctx: std::ptr::null_mut(), size: Some(no_events), get: Some(no_event) };
-            let eout = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(drop_event) };
-            let pos = transport();
-            let mut t: clap_event_transport = unsafe { std::mem::zeroed() };
-            t.header.size = std::mem::size_of::<clap_event_transport>() as u32;
-            t.header.type_ = CLAP_EVENT_TRANSPORT;
-            t.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
-                | if pos.playing { CLAP_TRANSPORT_IS_PLAYING } else { 0 };
-            t.song_pos_beats = (pos.beat * CLAP_BEATTIME_FACTOR as f64) as i64;
-            t.tempo = pos.bpm;
-            t.bar_number = (pos.beat / 4.0).floor() as i32;
-            t.bar_start = t.bar_number as i64 * 4 * CLAP_BEATTIME_FACTOR;
-            t.tsig_num = 4; t.tsig_denom = 4;
-            let d = clap_process {
-                steady_time: self.audio.get().clock, frames_count: 0, transport: &t,
-                audio_inputs: std::ptr::null_mut(), audio_outputs: std::ptr::null_mut(),
-                audio_inputs_count: 0, audio_outputs_count: 0, in_events: &ein, out_events: &eout,
-            };
-            AUDIO.with(|x| x.set(true));
-            unsafe { if let Some(f) = (*self.p).process { f(self.p, &d); } }
-            AUDIO.with(|x| x.set(false));
-        }
+        // effects are skipped to save CPU; instruments get a small-block process() call so they
+        // stay alive while the transport is stopped AND can process internal MIDI events from
+        // UI key clicks (a 0-frame process() does neither). Rate-limited so we don't starve
+        // play() of the gate lock on every pump().
+        if self.is_effect { return; }
+        const IDLE_RATE: u32 = 10;
+        let c = self.idle_counter.get();
+        self.idle_counter.set(c.wrapping_add(1));
+        if c % IDLE_RATE != 0 { return; }
+        const IDLE_FRAMES: usize = 64;
+        let (silent, bin) = {
+            let a = self.audio.get();
+            (a.spare.silent.ptr(), a.spare.bin.ptr())
+        };
+        let mut block = Block { i: [silent, silent], o: [bin, bin], n: IDLE_FRAMES, notes: &[], beat: None };
+        self.process(&mut block);
+        // param flush still happens on every call so knob changes reach the plugin
         if self.host.link.want_flush.swap(false, SeqCst) {
             let ein = clap_input_events { ctx: std::ptr::null_mut(), size: Some(no_events), get: Some(no_event) };
             let eout = clap_output_events { ctx: std::ptr::null_mut(), try_push: Some(drop_event) };

@@ -248,6 +248,7 @@ struct Vst3 {
     frame: ComPtr<IPlugFrame>,
     edits: Edits,
     audio: Unsafe<Audio>,
+    idle_counter: Cell<u32>,
     _handler: ComPtr<IComponentHandler>, _host: ComPtr<IHostApplication>, _factory: ComPtr<IPluginFactory>,
 }
 unsafe impl Send for Vst3 {}
@@ -389,7 +390,8 @@ pub fn load(path: &str, offline: bool, instrument: bool) -> Res<Loaded> {
         Ok(Loaded { name, num_params, has_editor, is_effect, link, plug: Box::new(Vst3 {
             comp, proc_, ctrl, separate, is_effect, links, view: RefCell::new(None), attached: Cell::new(false), frame,
             edits,
-            audio: Unsafe::new(a), _handler: handler, _host: host, _factory: factory,
+            audio: Unsafe::new(a), idle_counter: Cell::new(0),
+            _handler: handler, _host: host, _factory: factory,
         }) })
     }
 }
@@ -409,11 +411,7 @@ impl Vst3 {
                 }
                 a.changes.n.set(n);
             }
-            if b.is_none() && a.changes.n.get() == 0 {
-                if self.is_effect { return; }   // effects: nothing to do while stopped
-                // instruments: fall through and call process() with 0 frames so synths like Serum
-                // stay alive while the transport is stopped ("DAW suspended processing")
-            }
+            if b.is_none() && a.changes.n.get() == 0 { return; }
             let p = transport();
             use ProcessContext_::StatesAndFlags_ as F;
             a.ctx.state = (F::kTempoValid | F::kTimeSigValid | F::kProjectTimeMusicValid | F::kBarPositionValid | F::kContTimeValid) as u32
@@ -479,6 +477,25 @@ impl Vst3 {
             a.clock += n as i64;
             if let Some(b) = b { if a.out_bus.first() == Some(&1) { mono_out(b); } }
         }
+    }
+
+    fn idle_audio(&self) {
+        // effects are skipped to save CPU; instruments get a small-block process() call
+        // so synths like Serum stay alive while the transport is stopped AND can process
+        // internal MIDI events from UI key clicks (a 0-frame process() does neither).
+        // Rate-limited so we don't starve play() of the gate lock on every pump().
+        if self.is_effect { return; }
+        const IDLE_RATE: u32 = 10;
+        let c = self.idle_counter.get();
+        self.idle_counter.set(c.wrapping_add(1));
+        if c % IDLE_RATE != 0 { return; }
+        const IDLE_FRAMES: usize = 64;
+        let (silent, bin) = {
+            let a = self.audio.get();
+            (a.spare.silent.ptr(), a.spare.bin.ptr())
+        };
+        let mut block = Block { i: [silent, silent], o: [bin, bin], n: IDLE_FRAMES, notes: &[], beat: None };
+        self.run(Some(&mut block));
     }
 }
 
