@@ -14,39 +14,22 @@ mod pads;
 mod vst2host;
 mod vst3host;
 mod claphost;
+mod vsthost;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use std::ffi::{c_void, CStr};
 use std::sync::Mutex;
 
-// ---------- VST2 constants ----------
-const AEFFECT_MAGIC: i32 = 0x56737450; // 'VstP' — the VST2 AEffect magic (little-endian)
+use vsthost::{
+    AEFFECT_MAGIC, EFF_CLOSE, EFF_EDIT_CLOSE, EFF_EDIT_GET_RECT, EFF_EDIT_OPEN, EFF_EDIT_IDLE,
+    EFF_GET_EFFECT_NAME, EFF_GET_PARAM_LABEL, EFF_GET_PARAM_DISPLAY, EFF_GET_PARAM_NAME,
+    EFF_GET_PRODUCT_STRING, EFF_GET_VENDOR_STRING, EFF_GET_VST_VERSION, EFF_MAINS_CHANGED,
+    EFF_OPEN, EFF_SET_BLOCK_SIZE, EFF_SET_PROCESS_PRECISION, EFF_SET_SAMPLE_RATE, EFF_START_PROCESS,
+    FLAGS_CAN_REPLACING, FLAGS_HAS_EDITOR, FLAGS_IS_SYNTH, HOST_DATA, host_callback, uid_str,
+};
 
-// dispatcher opcodes
-const EFF_OPEN: i32 = 0;
-const EFF_CLOSE: i32 = 1;
-const EFF_GET_PARAM_LABEL: i32 = 6;
-const EFF_GET_PARAM_DISPLAY: i32 = 7;
-const EFF_GET_PARAM_NAME: i32 = 8;
-const EFF_SET_SAMPLE_RATE: i32 = 10;
-const EFF_SET_BLOCK_SIZE: i32 = 11;
-const EFF_MAINS_CHANGED: i32 = 12;
-const EFF_EDIT_GET_RECT: i32 = 13;
-const EFF_EDIT_OPEN: i32 = 14;
-const EFF_EDIT_CLOSE: i32 = 15;
-const EFF_EDIT_IDLE: i32 = 19;
-const EFF_GET_EFFECT_NAME: i32 = 45;
-const EFF_GET_VENDOR_STRING: i32 = 47;
-const EFF_GET_PRODUCT_STRING: i32 = 48;
-const EFF_GET_VST_VERSION: i32 = 58;
-const EFF_START_PROCESS: i32 = 71; // host signals "audio is about to flow"
-const EFF_SET_PROCESS_PRECISION: i32 = 74; // value 0 = 32-bit float, 1 = 64-bit
-
-// AEffect flags
-const FLAGS_HAS_EDITOR: i32 = 1;
-const FLAGS_IS_SYNTH: i32 = 1 << 8;
-const FLAGS_CAN_REPLACING: i32 = 1 << 4;
+// ---------- VST2 constants (shared in vsthost.rs) ----------
 
 // ---------- FFI types ----------
 type DispatcherProc = unsafe extern "C" fn(*mut AEffect, i32, i32, i32, *mut c_void, f32) -> isize;
@@ -259,85 +242,6 @@ struct ERect {
     right: i16,
 }
 
-// ---------- host callback (what the plugin asks us) ----------
-struct HostData {
-    sample_rate: f32,
-    block_size: i32,
-}
-static HOST_DATA: Mutex<HostData> = Mutex::new(HostData {
-    sample_rate: 44100.0,
-    block_size: 512,
-});
-// VstTimeInfo handed to plugins that ask for it (opcode 7): playing transport,
-// 120 BPM, ppq + tempo marked valid. The sample rate is refreshed per request.
-static TIME_INFO: Mutex<[u8; 96]> = Mutex::new([0u8; 96]);
-
-unsafe extern "C" fn host_callback(
-    _effect: *mut AEffect,
-    opcode: i32,
-    _index: i32,
-    _value: i32,
-    ptr: *mut c_void,
-    _opt: f32,
-) -> isize {
-    match opcode {
-        0 => 0,    // audioMasterAutomate
-        1 => 2400, // audioMasterVersion: we speak VST 2.4
-        2 => 1,    // audioMasterCurrentId (only meaningful for shell plugins)
-        7 => {
-            // audioMasterGetTime: return our time info (or null).
-            match TIME_INFO.lock() {
-                Ok(mut ti) => {
-                    let sr = HOST_DATA.lock().map(|h| h.sample_rate as f64).unwrap_or(44100.0);
-                    let put_f64 = |ti: &mut [u8; 96], off: usize, v: f64| {
-                        ti[off..off + 8].copy_from_slice(&v.to_bits().to_le_bytes());
-                    };
-                    put_f64(&mut ti, 0, 0.0); // samplePos
-                    put_f64(&mut ti, 8, sr); // sampleRate
-                    put_f64(&mut ti, 24, 0.0); // ppqPos
-                    put_f64(&mut ti, 32, 120.0); // tempo
-                    // kVstTransportChanged | kVstTransportPlaying | kVstPpqPosValid | kVstTempoValid
-                    ti[84..88].copy_from_slice(&1539i32.to_le_bytes());
-                    ti.as_ptr() as usize as isize
-                }
-                Err(_) => 0,
-            }
-        }
-        14 => 0, // audioMasterNeedIdle
-        15 => 0, // audioMasterSizeWindow: we don't support editor resizing
-        16 => HOST_DATA.lock().map(|h| h.sample_rate as isize).unwrap_or(44100),
-        17 => HOST_DATA.lock().map(|h| h.block_size as isize).unwrap_or(512),
-        27 | 28 => {
-            // audioMasterGetVendorString / GetProductString
-            if !ptr.is_null() {
-                let s = b"Raku Studio\0";
-                std::ptr::copy_nonoverlapping(s.as_ptr(), ptr as *mut u8, s.len());
-            }
-            1
-        }
-        29 => 1, // audioMasterGetVendorVersion
-        32 => {
-            // audioMasterCanDo
-            if ptr.is_null() {
-                return 0;
-            }
-            let want = CStr::from_ptr(ptr as *const i8).to_string_lossy();
-            match want.as_ref() {
-                "sendVstEvents" | "sendVstMidiEvent" | "sendVstTimeInfo"
-                | "receiveVstEvents" | "receiveVstMidiEvent" | "receiveVstTimeInfo"
-                | "supplyIdle" | "reportConnectionChanges" | "acceptIOChanges"
-                | "startStopProcess" | "supportShell" | "shellCategory"
-                | "sizeWindow" | "offline" | "openFileSelector" | "closeFileSelector"
-                | "editFile" | "ioChanged" | "numAutomatableParameters"
-                | "parameterQuantization" | "getProgress" => 1,
-                _ => 0,
-            }
-        }
-        33 => 1, // audioMasterGetLanguage: kVstLangEnglish
-        _ => 0,
-    }
-}
-
 // ---------- helpers ----------
 fn dispatch(effect: *mut AEffect, opcode: i32, index: i32, value: i32, ptr: *mut c_void, opt: f32) -> isize {
     unsafe {
@@ -354,13 +258,6 @@ fn dispatch_string(effect: *mut AEffect, opcode: i32, index: i32) -> String {
     let _r = dispatch(effect, opcode, index, 0, buf.as_mut_ptr() as *mut c_void, 0.0);
     let s = unsafe { CStr::from_ptr(buf.as_ptr() as *const i8) }.to_string_lossy().to_string();
     s
-}
-
-fn uid_str(id: i32) -> String {
-    id.to_be_bytes()
-        .iter()
-        .map(|&c| if c.is_ascii_graphic() { c as char } else { '?' })
-        .collect()
 }
 
 struct LoadedPlugin {

@@ -1562,6 +1562,13 @@
     renderProject, encodeWav, encodeFlac, encodeMp3, encodeM4a,
     invalidateFx: invalidateFxBounce,
     addSample, restoreSample, dropSample, dropAllSamples, dropFx, hasSample, getWave, contentBeats, setMasterVolume,
+    sampleStats: () => {
+      let bytes = 0;
+      for (const id of samples.keys()) bytes += (sampleBytes.get(id) || 0);
+      let copyBytesTotal = 0;
+      for (const id of copies) copyBytesTotal += (copyBytes.get(id) || 0);
+      return { samples: samples.size, sampleBytes: bytes, stretched: copies.size, stretchedBytes: copyBytesTotal, cap: MAX_SAMPLE_BYTES };
+    },
     set onEnded(fn) { onEnded = fn; },
     set onFxError(fn) { onFxError = fn; },
     pluginsReady: () => (window.localdaw?.vstAvailable ? window.localdaw.vstAvailable().then((r) => !!r.ok) : Promise.resolve(false)),

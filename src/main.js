@@ -4,6 +4,10 @@ const { app, BrowserWindow, Menu, ipcMain, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
+// ---------- version (single source of truth: package.json) ----------
+let APP_VERSION = '1.0.0';
+try { APP_VERSION = require(path.join(__dirname, '..', 'package.json')).version || APP_VERSION; } catch (_) {}
+
 // ---------- VST2 native engine (optional — the app works without it) ----------
 // Loaded once; if it's missing or fails to load we degrade gracefully and the
 // mixer just shows plugins as unavailable.
@@ -32,24 +36,29 @@ try {
 }
 if (rtEngine) {
   let tick = 0, scopeOn = false, meterTick = 0;
+  let meterTarget = false; // renderer opts in when mixer/EQ scope strips are visible
+  ipcMain.on('rt:setMeterTarget', (_e, on) => { meterTarget = !!on; });
   setInterval(() => {
     if (!win || win.isDestroyed()) return;
     try {
       for (let n = rtEngine.takeSpaces?.() || 0; n > 0; n--) win.webContents.send('app:space'); // Space, pressed in a plugin's window
       const playing = rtEngine.isPlaying(), previewing = rtEngine.isPreviewing();
-      const busy = playing || previewing || micOn || recording || scopeOn;
-      if (tick++ % 16 && !busy) return; // nothing happening: check in only 4x/sec when idle
+      busy = playing || previewing || micOn || recording || scopeOn;
+      // completely idle and nobody needs meters: heartbeat only, ~1s
+      if (!busy && !meterTarget) { if (tick++ % 64) return; }
+      // idle but meters wanted: keep the existing 64 ms rate
+      else if (tick++ % 16 && !busy) return;
       // nothing can show meters or scope while the app is in the background:
       // skip the per-tick capture work entirely then (song playing while
       // you're in another window is the common case)
       const showing = !!BrowserWindow.getFocusedWindow();
       meterTick++;
-      const sendMeters = (meterTick % 2 === 0);
       const msg = { alive: rtEngine.isAlive(), playing, previewing, beat: rtEngine.currentBeat(), ended: rtEngine.pollEnded() };
-      if (sendMeters && showing) msg.meters = rtEngine.getMeters();
-      if (micOn && showing) msg.mic = rtEngine.micLevel();
-      if (recording && showing) msg.peaks = rtEngine.recordPeaks();
-      const scope = showing ? rtEngine.scope() : [];
+      const wantMeters = meterTarget && showing;
+      if ((meterTick % 2 === 0) && wantMeters) msg.meters = rtEngine.getMeters();
+      if (micOn && wantMeters) msg.mic = rtEngine.micLevel();
+      if (recording && wantMeters) msg.peaks = rtEngine.recordPeaks();
+      const scope = (meterTarget && showing) ? rtEngine.scope() : [];
       const heard = scope.some((v) => v > 1e-4 || v < -1e-4);
       if (heard || scopeOn) msg.scope = heard ? scope : null;
       scopeOn = heard;
@@ -277,7 +286,6 @@ ipcMain.on('win:do', (_e, what) => {
   else if (what === 'close') win.close(); // asks about unsaved changes first
 });
 
-const APP_VERSION = '1.0.0';
 const GITHUB = 'uxb4n/raku-studio', BRANCH = 'main'; // where updates come from
 const BUILT_ON = '1dd387dfac6e3dae2dea2714d0b460e997688593'; // a change that is certainly in this copy
 const PROJECT_DIR_NAME = 'Raku Studio';        // where projects live now
@@ -944,6 +952,9 @@ ipcMain.handle('perf:stats', () => {
   const mem = process.memoryUsage();
   return { ok: true, cpu: Math.max(0, Math.min(100, Math.round(pct))), ram: Math.round(mem.rss / 1048576) };
 });
+
+// app version (single source of truth: package.json)
+ipcMain.handle('app:version', () => ({ ok: true, version: APP_VERSION }));
 
 
 // ---------- project:new (stub — the renderer resets its own state locally) ----------

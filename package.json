@@ -6,7 +6,8 @@
   "scripts": {
     "start": "electron .",
     "second": "electron . --second",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "test": "node --test test/basic.test.js"
   },
   "devDependencies": {
     "electron": "^33.0.0",

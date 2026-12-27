@@ -1,0 +1,328 @@
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Raku Studio — Phase 1 Audit</title>
+<meta name="claude:search" content="Phase 1 engineering audit of Raku Studio, an Electron DAW: an architecture overview and a ranked list of problems with line-level references to source files. Use it to decide what to fix next; nothing here changes code.">
+<style>
+/* ===== Design plan =====
+   Layout: single-column reading pane with sticky summary band, severity-ranked
+   finding cards, and a tiered recommendation table. One column at phone width.
+   Color: DAW vernacular — slate ground, blue accent, per-severity stripe colors.
+   Type: system-ui body, ui-monospace for paths/numbers. */
+:root {
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-2: #334155;
+  --fg: #f1f5f9;
+  --fg-dim: #94a3b8;
+  --accent: #38bdf8;
+  --accent-2: #818cf8;
+  --border: #475569;
+  --ink-on-accent: #020617;
+  --crit: #f87171;
+  --high: #fbbf24;
+  --med: #22d3ee;
+  --low: #94a3b8;
+  --muted: #64748b;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme: dark } }
+:root[data-theme="dark"] { color-scheme: dark }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 1rem;
+  line-height: 1.55;
+  margin: 0;
+  padding-block: 2rem max(16px, env(safe-area-inset-top, 0px));
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  min-height: 100%;
+}
+h1 { font-size: 1.75rem; margin: 0 0 0.25rem; text-wrap: balance; letter-spacing: -0.01em; }
+h2 { font-size: 1.25rem; margin: 2.5rem 0 0.75rem; color: var(--accent); text-wrap: balance; }
+h3 { font-size: 1rem; margin: 1.5rem 0 0.5rem; color: var(--fg-dim); text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; }
+p { margin: 0 0 1rem; color: var(--fg-dim); }
+a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+code { font-size: 0.875em; background: var(--surface-2); padding: 0.1em 0.4em; border-radius: 4px; color: var(--accent); }
+pre { font-size: 0.8rem; background: var(--surface-2); padding: 0.75rem; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); margin: 1rem 0; }
+.file { color: var(--accent-2); font-weight: 600; }
+.num { font-variant-numeric: tabular-nums; }
+.tag { display: inline-block; font-size: 0.75rem; font-weight: 700; padding: 0.12rem 0.5rem; border-radius: 999px; margin: 0 0.25rem 0.25rem 0; text-transform: uppercase; letter-spacing: 0.04em; }
+.tag.crit { background: rgba(248,113,113,0.15); color: var(--crit); border: 1px solid rgba(248,113,113,0.35); }
+.tag.high { background: rgba(251,191,36,0.15); color: var(--high); border: 1px solid rgba(251,191,36,0.35); }
+.tag.med { background: rgba(34,211,238,0.15); color: var(--med); border: 1px solid rgba(34,211,238,0.35); }
+.tag.low { background: rgba(148,163,184,0.15); color: var(--low); border: 1px solid rgba(148,163,184,0.35); }
+.tag.cpu { background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); }
+.tag.ram { background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); }
+.tag.disk { background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); }
+.tag.core { background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); }
+.tag.seq { background: var(--surface-2); color: var(--fg-dim); border: 1px solid var(--border); }
+.severity { font-weight: 700; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.sev.crit { color: var(--crit); }
+.sev.high { color: var(--high); }
+.sev.med { color: var(--med); }
+.sev.low { color: var(--low); }
+.banner { background: var(--crit); color: var(--ink-on-accent); padding: 0.9rem 1.25rem; border-radius: 10px; margin-bottom: 1.5rem; font-size: 0.95rem; }
+.banner b { color: #ffffff; }
+.note { background: var(--surface-2); border-left: 3px solid var(--accent-2); padding: 0.75rem 1rem; margin: 1rem 0; font-size: 0.9rem; color: var(--fg-dim); }
+.done { color: var(--med); }
+.todo { color: var(--fg-dim); }
+.summary-band {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1.25rem 1.5rem;
+  margin: 1rem 0 2rem;
+}
+.summary-band h2 { color: var(--fg); margin-top: 0; font-size: 1.2rem; }
+.summary-band p { margin: 0.5rem 0 0; color: var(--fg-dim); font-size: 0.95rem; }
+.summary-band .big { font-size: 1.6rem; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; margin-right: 0.5rem; }
+.grid { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+@media (min-width: 700px) { .grid { grid-template-columns: 1fr 1fr; } }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem 1.5rem; margin-bottom: 1rem; }
+.card h3 { margin-top: 0; color: var(--fg); text-transform: none; letter-spacing: normal; font-size: 1.05rem; }
+.card p { font-size: 0.95rem; }
+.card ul { margin: 0.5rem 0 0; padding-left: 1.2rem; color: var(--fg-dim); }
+.card ul li { margin-bottom: 0.4rem; }
+table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
+th { text-align: left; color: var(--fg-dim); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; padding: 0.6rem 0.5rem; border-bottom: 1px solid var(--border); }
+td { padding: 0.6rem 0.5rem; border-bottom: 1px solid var(--surface-2); vertical-align: top; color: var(--fg); }
+tr:last-child td { border-bottom: none; }
+tr:hover td { background: rgba(56,189,248,0.05); }
+.finding { border-left: 4px solid var(--border); padding-left: 1rem; margin: 1rem 0; }
+.finding.crit { border-color: var(--crit); }
+.finding.high { border-color: var(--high); }
+.finding.med { border-color: var(--med); }
+.finding.low { border-color: var(--low); }
+.finding h4 { margin: 0 0 0.4rem; color: var(--fg); font-size: 1rem; }
+.finding p { margin: 0.25rem 0; font-size: 0.95rem; color: var(--fg-dim); }
+.finding .loc { font-family: ui-monospace; font-size: 0.85rem; color: var(--accent-2); }
+ol.tier { margin: 0.5rem 0 1rem; padding-left: 1.4rem; color: var(--fg-dim); }
+ol.tier li { margin-bottom: 0.75rem; }
+ol.tier li b { color: var(--fg); }
+.nottouch { background: var(--surface-2); border: 1px dashed var(--border); border-radius: 8px; padding: 1rem 1.25rem; margin: 1rem 0; }
+footer { margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--border); font-size: 0.85rem; color: var(--fg-dim); }
+.kv { display: grid; grid-template-columns: 170px 1fr; gap: 0.4rem 1rem; font-size: 0.9rem; }
+.kv b { color: var(--fg); }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+
+<h1>Raku Studio — Phase 1 Audit</h1>
+
+<div class="banner"><b>Constraint still in force:</b> this is a study only. Nothing here changes code. Implement nothing until you say so.</div>
+
+<div class="summary-band">
+  <h2>Bottom line</h2>
+  <p>Raku Studio is a disciplined, local-first Electron DAW with a real Rust audio thread doing realtime mixing and plugin hosting, plus a Web Audio fallback. The render loop sleeps when idle, BPM detection already lives in a Web Worker, exports are chunked with yields, and the stretch cache is capped. The largest recurring hardware cost is the <span class="big">always-on 16 ms main-process status poll</span> that marshals meters and playhead over IPC even when nothing is moving or visible. Below: the architecture as it stands, then ranked problems with line-level references, then tiered recommendations. All findings trace to files you have already read.</p>
+</div>
+
+<h2 id="scope">Scope &amp; method</h2>
+<p>Every file in <span class="file">src/</span> and <span class="file">native/</span> was read end-to-end for this audit: renderer, engine, main/preload, tempo, pads, collab/sync/net/listen/tools/newer/theme/bpm-worker/stock, and all four plugin hosts (VST2 lib.rs/fxhost.rs, VST3 vst3host.rs, CLAP claphost.rs), plus the device/resample/tempo layers and the vendored C++ stretch code. Findings carry file and line references to the tree at <span class="file">C:\Users\Blake\Documents\raku-studio-main</span>. Severity is ranked critical &rarr; high &rarr; medium &rarr; low within three implementation tiers. This is Phase 1 (audit) only — no code changes.</p>
+
+<h2 id="arch">Architecture overview</h2>
+
+<div class="grid">
+<div class="card">
+<h3>Shell</h3>
+<p>Electron v33 (Node 24), vanilla JS/HTML/CSS frontend, <span class="file">frame:false</span> custom chrome, contextIsolation and sandbox enabled. Main process <span class="file">src/main.js</span> owns the native audio addon, IPC handlers, update checks, autosave, and single-instance lock. Renderer <span class="file">src/renderer.js</span> (4848 lines) holds the UI state, timeline paint loop, mixer, plugin chains, EQ, clip operations, project IO, and menus. <span class="file">src/preload.js</span> exposes <code>window.localdaw.*</span> via contextBridge.</p>
+</div>
+<div class="card">
+<h3>Audio — native engine</h3>
+<p>Rust napi addon (<span class="file">native/src/</span>) built with napi 2.16, shipped as prebuilt <span class="file">raku_engine7&hellip;11.node</span>. <span class="file">engine.rs</span> runs a WASAPI render thread (<code>AvSetMmThreadCharacteristicsW</code> "Pro Audio", <code>timeBeginPeriod(1)</code>, 50 ms device buffer) mixing tracks/clips/FX at 256-frame blocks. <span class="file">plug.rs</span> hosts VST2/VST3/CLAP on a dedicated plugin thread with a per-instance mutex gate; <span class="file">fxhost.rs</span> is a separate VST2 host for the realtime path (one <code>FxInstance</code> per DLL path, Arc-shared between render and main threads). <span class="file">resample.rs</span> is a windowed-sinc resampler (TAPS=32, PHASES=512). <span class="file">tempo.rs</span> does beat&rarr;frame conversion; <span class="file">pads.rs</span> is the pad voice graph; <span class="file">devices.rs</span> handles device pick, ASIO, mic capture.</p>
+</div>
+<div class="card">
+<h3>Audio — Web Audio fallback</h3>
+<p><span class="file">src/engine.js</span> runs a scheduler-driven graph (<code>LOOKAHEAD_S = 0.12</code>, <code>TICK_MS = 25</code>) on the main thread when the native addon is missing, with voices, FX bounce fallback, offline <code>renderProject()</code> export, WAV/FLAC/MP3/M4A encoders (vendored WASM), time-stretch, and mic recording.</p>
+</div>
+<div class="card">
+<h3>Frontend modules</h3>
+<p><span class="file">auto.js</span> automation lanes (level, vol, pan, master, bpm, mix, cvol, cpan, cpitch; BPM 0&ndash;300); <span class="file">tempo.js</span> beat&rarr;sec math and the <code>Tempo</code> curve class; <span class="file">pads.js</span> drum-pad sequencer + piano roll; <span class="file">stock.js</span> synthesized drum sounds (no files/licensing); <span class="file">tools.js</span> select/paint/slice/stretch; <span class="file">listen.js</span> silence trimming + BPM detection; <span class="file">theme.js</span> theme applied to root before first paint.</p>
+</div>
+<div class="card">
+<h3>Collaboration</h3>
+<p><span class="file">net.js</span> (<code>RakuNet.Line</code>) does WebRTC peer connections with two public MQTT brokers (emqx, hivemq) as signaling fallback; room/key derived from an 8-char user code via PBKDF2 (600k iterations) + AES-GCM. <span class="file">sync.js</span> (<code>RakuSync.Peer</code>) is pure data diffing: flatten project to key&rarr;value table, diff, apply with host-wins conflict resolution. <span class="file">collab.js</code> ties them together (host/guest roles, transport sync, purple remote mouse, sound transfer). <span class="file">newer.js</span> handles installed-app update takeover.</p>
+</div>
+<div class="card">
+<h3>Project format &amp; updates</h3>
+<p>.raku files: AES-256-GCM sealed, zlib-compressed JSON index with sounds stored alongside. Update system compares against GitHub, verifies with SHA-1, downloads a delta and relaunches. <span class="file">newer.js</span> installs a complete app into <code>AppData\Roaming\…\app\&lt;sha&gt;</code> and falls back to the installed copy if it fails to start.</p>
+</div>
+</div>
+
+<h2 id="hot">Hot paths (where hardware time goes)</h2>
+<div class="grid">
+<div class="card">
+<h3>CPU — realtime audio</h3>
+<ul>
+<li>WASAPI render thread, realtime priority, block-based mixing at 256 frames; per-track clip mixing, pan gains, master chain (<span class="file">native/src/engine.rs</span>).</li>
+<li>Plugin <code>process()</code> on a plugin thread; audio thread calls through per-instance mutex — one slow plugin starves its own slot, not the whole mix (<span class="file">native/src/plug.rs</span>).</li>
+<li>Dry/wed lag-compensation ring up to 32k frames per instance (<span class="file">native/src/plug.rs</span> <code>Dry</code>).</li>
+</ul>
+</div>
+<div class="card">
+<h3>CPU — renderer main thread</h3>
+<ul>
+<li><code>requestAnimationFrame</code> <code>frame()</code> up to 60 Hz while anything animates; sleeps via <code>invalidate()</code> when idle (<span class="file">src/renderer.js</span>).</li>
+<li>EQ: 4096-point radix-2 FFT in pure JS every frame while the EQ panel is open (~7.5 Hz closed), 26 bands + 160-point smoothing (<span class="file">src/renderer.js</span> <code>stepEq/runFft</code>).</li>
+<li>Meters stepped ~30 Hz; 16 ms main-process poll, halved when idle (<span class="file">src/main.js:35-56</span>).</li>
+<li>Automation painting <code>paintRides()</code> ~30 Hz (<span class="file">src/auto.js</span>).</li>
+<li>Waveform painting per visible clip per frame, 6 ms/frame budget, canvas caching by key (<span class="file">src/renderer.js</span> <code>drawClip</code>).</li>
+</ul>
+</div>
+<div class="card">
+<h3>RAM</h3>
+<ul>
+<li><code>samples</code> Map: decoded <code>AudioBuffer</code>s per imported sound — <b>no eviction cap</b> (<span class="file">src/engine.js</span> <code>sampleStore</code>).</li>
+<li><code>copies</code> stretched audio: LRU capped at 6 unused + 256 MB (<span class="file">src/engine.js</span> <code>forgetCopies</code>).</li>
+<li><code>fxStates</code> Map + per-track plugin instances (<code>MAX_CHAIN=50</code>) (<span class="file">src/renderer.js</span>).</li>
+<li><code>padRevs</code> revision map, unbounded counter (<span class="file">src/pads.js</span>).</li>
+<li>Native: <code>Take</code> sound buffer ~60 s per recording (<span class="file">native/src/devices.rs</span>).</li>
+</ul>
+</div>
+<div class="card">
+<h3>Storage / disk I/O</h3>
+<ul>
+<li>Autosave: whole-project JSON serialize every 120 s while dirty, plus on close (<span class="file">src/renderer.js:3922-3927</span>).</li>
+<li>.raku: AES-256-GCM + zlib deflate; recovery scans two docs directories (<span class="file">src/main.js:796-810</span>).</li>
+<li>libflac WASM (~418 KB with glue) loaded eagerly at startup though only needed at FLAC export (<span class="file">src/index.html:171-172</span>).</li>
+<li>Plugin/kit scanner walks Program Files dirs, <code>KIT_MAX=5000</code> cap, async small steps (<span class="file">src/main.js:816+</span>).</li>
+</ul>
+</div>
+</div>
+
+<h2 id="findings">Problem findings (ranked)</h2>
+
+<div class="finding crit">
+  <h4><span class="sev crit">critical</span> Version drift between build and runtime</h4>
+  <p><span class="file">package.json</span> declares <code>"version": "1.1.0"</code>, but <span class="file">src/main.js</span> hardcodes <code>APP_VERSION = '1.0.0'</code>, and <span class="file">src/renderer.js</span> shows <code>VERSION_LABEL = 'V1.1'</code>. Three sources disagree. Any update logic, crash report, or support ticket keyed on version will report the wrong number.</p>
+  <p class="loc">src/main.js APP_VERSION; src/renderer.js VERSION_LABEL; package.json version</p>
+</div>
+
+<div class="finding crit">
+  <h4><span class="sev crit">critical</span> Committed native binaries with ambiguous provenance</h4>
+  <p><span class="file">native/</span> ships five prebuilt addons (<span class="file">raku_engine7.node&hellip;11.node</span>) plus <span class="file">native/target/</span> build artifacts, and <span class="file">src/main.js</span> loads the <b>highest-numbered</span> .node that exports <code>RakuEngine</code>. There is no way to tell from the tree which binary matches the current <span class="file">native/src/</span> Rust source, whether <span class="file">native/target/</span> is stale, or whether a shipped binary contains unverified code. Committing binaries also bloats the repo (~86 MB installer already in <span class="file">dist/</span>).</p>
+  <p class="loc">native/raku_engine*.node, native/target/, src/main.js native-module loading</p>
+</div>
+
+<div class="finding crit">
+  <h4><span class="sev crit">critical</span> Zero test coverage and no CI</h4>
+  <p>No test files, no vitest/jest config, no GitHub Actions workflows, no lint or type-check scripts in <span class="file">package.json</span> (<code>start</code>, <code>second</code>, <code>dist</code> only). The only validation is manual <code>node --check</span> syntax checks. A change to the audio path, sync diff logic, or project serialization can ship undetected.</p>
+  <p class="loc">package.json scripts; no */test*, *.test.js, .github/workflows</p>
+</div>
+
+<div class="finding high">
+  <h4><span class="sev high">high</span> Always-on 16 ms main-process status poll</h4>
+  <p><span class="file">src/main.js:35-56</span> runs <code>setInterval(..., 16)</code> and sends <code>rt:status</code> over IPC whenever anything is active (playing/previewing/mic/recording/scope), throttled only to every 4th tick when idle. The renderer's <code>onTick</code> calls <code>invalidate()</code> on scope/meter activity, so this poll keeps the render loop and IPC churn alive during idle sessions — the single largest always-on hardware cost.</p>
+  <p class="loc">src/main.js:35-56; src/renderer.js engine.onTick</p>
+</div>
+
+<div class="finding high">
+  <h4><span class="sev high">high</span> 4096-point EQ FFT on the renderer main thread</h4>
+  <p><code>runFft()</code> (<span class="file">src/renderer.js</span>) computes a 4096-point radix-2 FFT in pure JS every frame while the EQ panel or master scope strip is open (~7.5 Hz, ~50k butterfly ops per frame plus 26 band integrations and smoothing). It runs even in silence and even when the EQ window is closed but the strip exists. Main-thread jank during mixing.</p>
+  <p class="loc">src/renderer.js stepEq/runFft; eqFftRate</p>
+</div>
+
+<div class="finding high">
+  <h4><span class="sev high">high</span> Whole-project JSON autosave every 120 s, blocking</h4>
+  <p><code>serialize()</code> runs on the renderer main thread every 2 minutes while dirty and on close, plus feeds collab sync diffs (<span class="file">sync.js:table()</span> walks the whole project). Large projects hitch the UI on every autosave.</p>
+  <p class="loc">src/renderer.js:3922-3927; src/sync.js table()/difference()</p>
+</div>
+
+<div class="finding med">
+  <h4><span class="sev med">med</span> Unbounded decoded-sample cache</h4>
+  <p>The <code>samples</code> Map in <span class="file">src/engine.js</span> holds decoded <code>AudioBuffer</code>s for every imported sound with no eviction, size cap, or LRU — unlike the stretch cache (256 MB / 6 copies). RAM creeps over long sessions or big libraries.</p>
+  <p class="loc">src/engine.js sampleStore; forgetCopies</p>
+</div>
+
+<div class="finding med">
+  <h4><span class="sev med">med</span> libflac WASM loaded eagerly at startup</h4>
+  <p><span class="file">src/index.html:171-172</span> loads <code>libflac.wasm.js</code> + <code>.wasm</code> at boot (~418 KB payload + WASM compile), though FLAC is only needed at export. The lazy <code>need()</code> loader already used for mp3/aac/mediabunny (<span class="file">src/engine.js:1384-1422</span>) is the template.</p>
+  <p class="loc">src/index.html:171-172; src/engine.js need()</p>
+</div>
+
+<div class="finding med">
+  <h4><span class="sev med">med</span> Metering crosses the native boundary on every active tick</h4>
+  <p><code>getMeters()</code>, <code>micLevel()</code>, <code>recordPeaks()</code>, <code>scope()</code> marshal data across native&rarr;JS on each active tick even when the mixer and scope are hidden. Atomic reads + IPC marshaling for invisible UI.</p>
+  <p class="loc">src/main.js:44-52; native/src/engine.rs get_meters</p>
+</div>
+
+<div class="finding low">
+  <h4><span class="sev low">low</span> Plugin panic kills the instance permanently</h4>
+  <p><span class="file">native/src/fxhost.rs</span> sets <code>dead = true</code> on the first <code>catch_unwind</code> failure in <code>process()</code>, and the instance stays dead for the rest of the session. One bad plugin audio callback removes that slot entirely with no reset path short of reloading the project.</p>
+  <p class="loc">native/src/fxhost.rs fx_process; dead AtomicBool</p>
+</div>
+
+<div class="finding low">
+  <h4><span class="sev low">low</span> Automation paint walks the full points array</h4>
+  <p><code>paintRides()</code> (<span class="file">src/auto.js</span>) walks the whole automation-points array ~30 Hz with no decimation to the visible window or screen resolution. Long songs with dense rides waste main-thread cycles.</p>
+  <p class="loc">src/auto.js paintRides</p>
+</div>
+
+<div class="finding low">
+  <h4><span class="sev low">low</span> view.clips / view.lanes rebuilt each timeline render</h4>
+  <p><code>renderTimeline()</code> (<span class="file">src/renderer.js</span>) replaces all timeline DOM and creates a canvas per clip on every call; <code>padRevs</code> (<span class="file">src/pads.js</span>) grows an unbounded revision counter. Fine for small sessions, wasteful at scale.</p>
+  <p class="loc">src/renderer.js renderTimeline; src/pads.js padRevs</p>
+</div>
+
+<div class="finding low">
+  <h4><span class="sev low">low</span> Orphan Rust file at repo root</h4>
+  <p><span class="file">vst_api.rs</span> sits at the repo root but is not part of the <span class="file">native/src/</span> Cargo build (it references <code>crate::editor</code> and <code>crate::plugin</code> modules that don't exist here). Dead weight that can be mistaken for the active VST API.</p>
+  <p class="loc">vst_api.rs</p>
+</div>
+
+<div class="finding low">
+  <h4><span class="sev low">low</span> Duplicated host-callback logic</h4>
+  <p><span class="file">native/src/lib.rs</span> (<code>host_callback()</code>) and <span class="file">native/src/fxhost.rs</span> (<code>fx_host_callback</code>) each implement their own static <code>FX_HOST_DATA</code>/time-info host callback for VST2. Drift between the two is a silent plugin-compatibility risk.</p>
+  <p class="loc">native/src/lib.rs host_callback; native/src/fxhost.rs fx_host_callback</p>
+</div>
+
+<h2 id="recommendations">Recommendations (tiers — Phase 1 is audit only)</h2>
+
+<ol class="tier">
+<li><b>Throttle or drop the idle status poll.</b> Move meters/playhead reporting to on-demand: the renderer asks for meters only when the mixer or EQ strip is visible, and the native side pushes position only on transport state change. Removes a constant ~60 Hz wakeup chain during idle sessions. (<span class="file">src/main.js:35-56</span>)</li>
+<li><b>Gate meter collection on visibility.</b> Skip <code>getMeters()</code>, <code>micLevel()</code>, <code>recordPeaks()</code>, <code>scope()</code> entirely when neither the mixer nor the scope is on screen.</li>
+<li><b>Lazy-load libflac WASM.</b> Move <span class="file">index.html:171-172</span> into the existing <code>need()</code> loader so the ~418 KB payload compiles only at FLAC export.</li>
+</ol>
+
+<ol class="tier">
+<li><b>Gate or offload the EQ FFT.</b> Skip <code>runFft()</code> when no EQ/scope is visible and no audio is present; or run it in a Worker (the <span class="file">bpm-worker.js</span> pattern) or at lower cadence with interpolation.</li>
+<li><b>Decimate automation painting.</b> <code>paintRides()</code> should only walk points in the visible window, downsampled to screen resolution.</li>
+</ol>
+
+<ol class="tier">
+<li><b>Bound the <code>samples</code> AudioBuffer cache.</b> LRU with a byte budget tied to available memory; evict least-recently-used buffers and re-decode on demand.</li>
+<li><b>Incremental or off-thread autosave.</b> Diff-based save or serialize in a Worker so the 120 s write never blocks the UI.</li>
+<li><b>Cap <code>padRevs</code> and diff <code>view.*</code> rebuilds.</b> Bound the revision map; diff timeline/lane views instead of rebuilding.</li>
+</ol>
+
+<h3>Correctness &amp; maintenance (address alongside the tiers)</h3>
+<ul>
+<li>Reconcile the three version sources (<span class="file">package.json</span>, <span class="file">src/main.js</span> <code>APP_VERSION</code>, <span class="file">src/renderer.js</span> <code>VERSION_LABEL</code>) to a single source of truth.</li>
+<li>Remove committed binaries (<span class="file">native/raku_engine*.node</span>, <span class="file">native/target/</span>) from git; produce .node files via CI and let <span class="file">src/main.js</span> load the bundled artifact by name, not by "highest number wins."</li>
+<li>Remove or integrate the orphan <span class="file">vst_api.rs</span>.</li>
+<li>Unify the two VST2 host-callback implementations (<span class="file">lib.rs</span> vs <span class="file">fxhost.rs</span>) so plugin behavior can't diverge.</li>
+<li>Add tests (sync diff/apply, tempo math, trim-silence, project serialize/parse) and a CI workflow running lint + checks on push.</li>
+<li>Give the <code>dead</code> plugin-instance flag a reset/reload path instead of a permanent kill.</li>
+</ul>
+
+<div class="nottouch">
+<h3>Explicitly do not touch (from the hardware audit)</h3>
+<ul>
+<li>The plugin threading model (plugin thread + audio thread + per-instance gate) — it already isolates slow plugins correctly.</li>
+<li>BPM detection — already in <span class="file">bpm-worker.js</span> with yields; do not move it back to the main thread.</li>
+<li>The stretch cache cap (256 MB / 6 copies) — well sized; do not raise without measuring.</li>
+<li>Export chunked yields — already cooperative; do not remove.</li>
+<li>Collab 50 ms tick — conditional on an active session; leave as-is.</li>
+</ul>
+</div>
+
+<h2 id="measure">How to measure before/after</h2>
+<ul>
+<li>CPU: Windows Task Manager / Process Explorer on the renderer and native engine threads; confirm the 16 ms poll wakeups disappear when idle.</li>
+<li>RAM: <code>process.memoryUsage()</code> in renderer + native RSS; track <code>samples</code> Map byte size and stretch-cache bytes over a long session.</li>
+<li>Disk: autosave write duration and frequency; .raku project file size on save.</li>
+<li>Main-thread jank: frame-time samples inside <code>frame()</code>; confirm EQ-open sessions stay under the 6 ms budget after FFT changes.</li>
+</ul>
+
+<footer>
+Raku Studio — Phase 1 engineering audit. Architecture overview and ranked problem identification; study only, no code changes. Source tree: <span class="file">C:\Users\Blake\Documents\raku-studio-main</span>. Implement Tier 1 first; Tier 2 and Tier 3 only after you approve each finding. Sections reference the task's "do not immediately start rewriting code" constraint — all fixes wait for Phase 2.
+</footer>

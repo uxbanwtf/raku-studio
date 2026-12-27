@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('localdaw', {
   loadProjectByPath: (p) => ipcRenderer.invoke('project:loadByPath', p),
   checkUpdates: () => ipcRenderer.invoke('app:checkUpdates'),
   perfStats: () => ipcRenderer.invoke('perf:stats'),
+  appVersion: () => ipcRenderer.invoke('app:version'),
   installUpdate: () => ipcRenderer.invoke('app:update'),
   onUpdateStep: (fn) => ipcRenderer.on('app:updateStep', (_e, at) => fn(at)),
   askSave: () => ipcRenderer.invoke('app:askSave'),
@@ -68,6 +69,7 @@ contextBridge.exposeInMainWorld('localdaw', {
   rtSetMasterVolume: (v) => ipcRenderer.send('rt:setMasterVolume', v),
   rtSetMetronome: (on) => ipcRenderer.send('rt:setMetronome', on),
   onRtStatus: (fn) => ipcRenderer.on('rt:status', (_e, d) => fn(d)),
+  rtSetMeterTarget: (on) => ipcRenderer.send('rt:setMeterTarget', !!on),
   // sound devices, microphone, library preview
   audioList: () => ipcRenderer.invoke('rt:audioList'),
   audioInfo: () => ipcRenderer.invoke('rt:audioInfo'),

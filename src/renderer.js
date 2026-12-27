@@ -1,6 +1,7 @@
 // ===== LocalDAW renderer =====
 // All UI renders from this state object. When the real audio engine lands,
 // it plugs in here — the DOM never becomes the source of truth.
+console.log('RAKU-RENDERER-START');
 
 const BEATS_PER_BAR = 4;
 const TOTAL_BARS = 1000;
@@ -1833,6 +1834,7 @@ function showBpm() { $('bpm-input')._at = null; $('bpm-input').value = String(+s
 function play() {
   patternPlaying = false; showPatternButton(); // the song takes over from a pattern
   state.playing = true;
+  meterTarget();
   followPaused = false;
   const taking = recReady && !recSession && armedTracks().length > 0;
   if (taking) engine.recordOver(armedTracks().map((x) => x.track), state.playheadBeat);
@@ -1847,6 +1849,7 @@ function play() {
 function stop(justMe) {
   if (recSession) stopRecording(); // finalize capture before the transport halts
   state.playing = false;
+  meterTarget();
   engine.stop();
   $('btn-play').classList.remove('on');
   $('btn-play').innerHTML = PLAY_ICON;
@@ -1973,7 +1976,15 @@ function closeEq() {
   eqWin = null;
   eqFftRate = 8; // back to every 8th frame when the EQ window is closed
   document.querySelector('#master-strip .scope')?.classList.remove('open');
+  meterTarget();
   fadeOut(el);
+}
+// meters + scope need fresh levels from the native status poll; opt main's
+// heartbeat in or out so an idle app doesn't keep taking IPC every 16 ms
+function meterTarget() {
+  const on = state.playing || micIsOn || recSession || recWin || !!eqWin;
+  if (window.localdaw?.rtSetMeterTarget) window.localdaw.rtSetMeterTarget(on);
+  return on;
 }
 // how much of each frequency is in the sound (plain FFT, in place)
 const fft = { re: new Float32Array(EQ_N), im: new Float32Array(EQ_N), win: Float32Array.from({ length: EQ_N }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / EQ_N)) };
@@ -2035,6 +2046,9 @@ function stepEq(dt) {
     top = Math.max(top, eq.hold[i]);
   }
   eq.quiet = !top;
+  // tell main whether anything on screen is consuming fresh levels/scope so
+  // the 16 ms status poll can throttle when the app is idle
+  meterTarget();
   const g = fitCanvas(canvas, w, h), base = h - 9, room = base - 2, step = w / EQ_BARS;
   canvas._drawn = true;
   g.fillStyle = cssVar('--divider');
@@ -2957,7 +2971,7 @@ const beatAt = (clientX) => snapBeats(Math.max(0, (clientX - wrapEl.getBoundingC
 // ---------- library: every sound in the project ----------
 let lib = null; // { el, listEl, playing }
 const PLAY_ICON = '<svg width="9" height="10" viewBox="0 0 9 10"><path d="M1 .8v8.4c0 .4.4.6.7.4l6.6-4.2c.3-.2.3-.6 0-.8L1.7.4C1.4.2 1 .4 1 .8z" fill="currentColor"/></svg>';
-const PAUSE_ICON = '<svg width="8" height="10" viewBox="0 0 8 10"><path d="M2 1h2v8H2zM4 1h2v8H4z" fill="currentColor"/></svg>';
+const PAUSE_ICON = '<svg width="8" height="10" viewBox="0 0 8 10"><path d="M2 1h1.5v8H2zM4.5 1h1.5v8H4.5z" fill="currentColor"/></svg>';
 const STOP_ICON = '<svg width="8" height="8" viewBox="0 0 8 8"><rect width="8" height="8" rx="1" fill="currentColor"/></svg>';
 const CLOSE_ICON = '<svg width="8" height="8" viewBox="0 0 10 10"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 const lengthText = (s) => (s < 60 ? s.toFixed(1) + 's' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`);
@@ -3754,7 +3768,7 @@ let micIsOn = false;
 function syncMic() {
   const on = !!recSession || recReady || !!document.querySelector('.audio-modal') ||
     (!document.body.classList.contains('startup') && state.tracks.some((t) => t.armed));
-  if (on !== micIsOn) { micIsOn = on; engine.mic(on); invalidate(); }
+  if (on !== micIsOn) { micIsOn = on; engine.mic(on); invalidate(); meterTarget(); }
 }
 // undo swaps the track objects, so fall back to the position
 const takeRow = ({ track, idx }) => { const i = state.tracks.indexOf(track); return i >= 0 ? i : idx; };
@@ -3827,6 +3841,7 @@ function beginTake() {
   const targets = armedTracks();
   if (!targets.length) return flashStatus('No track is set to record. Click the dot next to S on a track');
   recSession = { startBeat: state.playheadBeat, targets, peaks: new Float32Array(1 << 16), count: 0, views: [], stereo: !!audioSettings.in_stereo };
+  meterTarget();
   recSession.start = Math.max(performance.now(), engine.countEnd());
   if (recWin) recWin.at = recWin.heardAt = recSession.start;
   state.recording = true;
@@ -3844,6 +3859,7 @@ async function stopRecording() {
   const s = recSession;
   if (!s) return;
   recSession = null;
+  meterTarget();
   const early = performance.now() < s.start + 150;
   state.recording = false;
   $('btn-record').classList.remove('active');
@@ -3889,8 +3905,9 @@ function openRecWindow() {
   makeDraggable(el, el.querySelector('.rec-head'), {
   });
   recWin = { el, title: el.querySelector('b'), names: el.querySelector('.rec-names'), idle: [], next: 0, canvas: el.querySelector('canvas'), time: el.querySelector('.rec-time'), note: el.querySelector('.rec-note'), at: performance.now(), heardAt: performance.now() };
+  meterTarget();
 }
-function closeRecWindow() { if (recWin) { const { el } = recWin; recWin = null; fadeOut(el); } }
+function closeRecWindow() { if (recWin) { const { el } = recWin; recWin = null; meterTarget(); fadeOut(el); } }
 function paintRecWindow() {
   const s = recSession, r = recWin;
   if (!r) return;
@@ -4419,7 +4436,11 @@ window.localdaw.onLook?.(async () => { try { await lookAtKnobs(); } finally { wi
 }
 
 // ===== Raku Studio: version, settings, startup screen =====
-const VERSION_LABEL = 'V1.1';
+// single source of truth: package.json, fetched from the main process
+let VERSION_LABEL = '1.0.0';
+(function loadAppVersion() {
+  window.localdaw.appVersion?.().then((r) => { if (r.ok) VERSION_LABEL = r.version; }).catch(() => {});
+})();
 
 function autosaveEnabled() {
   return localStorage.getItem('raku.autosave') !== 'off';
