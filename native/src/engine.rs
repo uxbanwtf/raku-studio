@@ -1594,6 +1594,12 @@ impl RakuEngine {
         }
     }
 
+    /// The studio window moved or changed size: its plugin windows go along
+    #[napi]
+    pub fn follow_studio(&mut self) {
+        plug::follow_studio();
+    }
+
     /// how often the space bar was pressed in plugin windows since the last call
     #[napi]
     pub fn take_spaces(&mut self) -> u32 {

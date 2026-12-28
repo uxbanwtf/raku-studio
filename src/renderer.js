@@ -1178,6 +1178,7 @@ const wordsOf = (p) => p.words || guessKinds(p.name).words;
 // Raku's own plugins, in src/plugins. They come with the app, nothing to install or scan.
 const STOCK_PLUGINS = [
   { name: 'RakuTune', path: 'stock:RakuTune', type: 'Raku', kinds: ['Vocals'], words: 'autotune auto-tune tuning pitch correction voice key' },
+  { name: 'VisualEQ', path: 'stock:VisualEQ', type: 'Raku', kinds: ['Equalization'], words: 'eq equalizer high pass low pass highpass lowpass filter spectrum visual' },
 ];
 const isStockFile = (p) => STOCK_PLUGINS.some((s) => p.path.split(/[\\/]/).pop().toLowerCase() === s.name.toLowerCase() + '.vst3');
 const pickOpen = { stock: true, third: true };

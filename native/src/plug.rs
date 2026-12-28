@@ -80,7 +80,18 @@ extern "system" {
     fn MsgWaitForMultipleObjectsEx(n: u32, h: *const usize, ms: u32, mask: u32, flags: u32) -> u32;
     fn LoadCursorW(inst: usize, name: usize) -> usize;
     fn GetSystemMetrics(i: i32) -> i32;
+    fn GetWindow(hwnd: Hwnd, which: u32) -> Hwnd;
+    fn ClientToScreen(hwnd: Hwnd, p: *mut [i32; 2]) -> i32;
+    fn IsIconic(hwnd: Hwnd) -> i32;
+    fn IsZoomed(hwnd: Hwnd) -> i32;
+    fn MonitorFromWindow(hwnd: Hwnd, flags: u32) -> usize;
+    fn GetMonitorInfoW(m: usize, i: *mut MonitorInfo) -> i32;
 }
+#[repr(C)]
+#[derive(Default)]
+struct MonitorInfo { size: u32, all: Rect, work: Rect, flags: u32 }
+#[repr(C)]
+struct WindowPos { hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32 }
 #[link(name = "gdi32")]
 extern "system" {
     fn CreateSolidBrush(color: u32) -> usize;
@@ -325,10 +336,8 @@ impl FxInstance {
         let f = Frame::new(sizeable);
         let r = Rect { l: 0, t: 0, r: w.max(120) + f.side * 2, b: h.max(60) + f.bar + f.side };
         let hwnd = unsafe {
-            // keep the whole window on screen where possible
-            let (sw, sh) = (GetSystemMetrics(78), GetSystemMetrics(79));
-            let x = if sw > 0 { x.min((GetSystemMetrics(76) + sw - (r.r - r.l)).max(GetSystemMetrics(76))) } else { x };
-            let y = if sh > 0 { y.min((GetSystemMetrics(77) + sh - (r.b - r.t) - 48).max(GetSystemMetrics(77))) } else { y };
+            // keep the whole window inside the studio window
+            let (x, y) = match studio(owner) { Some(b) => { *STUDIO.lock().unwrap() = Some(b); inside(&b, x, y, r.r, r.b) } None => (x, y) };
             CreateWindowExW(WS_EX_TOOLWINDOW, window_class(), wide(title).as_ptr(), WS_PLUGIN, x, y, r.r - r.l, r.b - r.t,
                 owner, 0, GetModuleHandleW(std::ptr::null()), sizeable as usize as *mut c_void)
         };
@@ -370,6 +379,48 @@ static CLOSED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 pub fn take_closed() -> Vec<u32> { std::mem::take(&mut *CLOSED.lock().unwrap()) }
 
 // ---------------------------------------------------------------- windows
+
+/// where the studio window was when the plugin windows were last lined up with it
+static STUDIO: Mutex<Option<Rect>> = Mutex::new(None);
+/// the visible part of the studio window; None while it is minimised
+fn studio(owner: Hwnd) -> Option<Rect> {
+    unsafe {
+        let (mut r, mut at) = (Rect::default(), [0i32; 2]);
+        if owner == 0 || IsIconic(owner) != 0 || GetClientRect(owner, &mut r) == 0 || ClientToScreen(owner, &mut at) == 0 { return None; }
+        let mut b = Rect { l: at[0], t: at[1], r: at[0] + r.r, b: at[1] + r.b };
+        if IsZoomed(owner) != 0 { // maximised windows reach a little past the screen
+            let mut m = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, ..Default::default() };
+            if GetMonitorInfoW(MonitorFromWindow(owner, 2), &mut m) != 0 {
+                b = Rect { l: b.l.max(m.work.l), t: b.t.max(m.work.t), r: b.r.min(m.work.r), b: b.b.min(m.work.b) };
+            }
+        }
+        (b.r > b.l && b.b > b.t).then_some(b)
+    }
+}
+/// The closest place where a window of this size is completely inside. One that is
+/// bigger than the studio can still be slid sideways, and keeps its title bar in view.
+fn inside(b: &Rect, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    let (x0, x1) = (b.l, b.r - w);
+    (x.clamp(x0.min(x1), x0.max(x1)), y.min(b.b - h).max(b.t))
+}
+/// The studio window moved or changed size: plugin windows go along and stay inside.
+pub fn follow_studio() {
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    if WAITING.swap(true, SeqCst) { return; }
+    run(|| {
+        WAITING.store(false, SeqCst);
+        let list = WINDOWS.with(|m| m.borrow().keys().copied().collect::<Vec<_>>());
+        let Some(b) = list.first().and_then(|h| studio(unsafe { GetWindow(*h, 4) })) else { return };
+        let Some(a) = STUDIO.lock().unwrap().replace(b) else { return };
+        let moved = if (a.r - a.l, a.b - a.t) == (b.r - b.l, b.b - b.t) { (b.l - a.l, b.t - a.t) } else { (0, 0) };
+        for h in list {
+            let mut r = Rect::default();
+            unsafe { GetWindowRect(h, &mut r); }
+            let (x, y) = inside(&b, r.l + moved.0, r.t + moved.1, r.r - r.l, r.b - r.t);
+            if (x, y) != (r.l, r.t) { unsafe { SetWindowPos(h, 0, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0200); } } // no size / z-order / activate / owner order
+        }
+    });
+}
 
 thread_local! {
     static WINDOWS: RefCell<HashMap<Hwnd, Arc<FxInstance>>> = RefCell::new(HashMap::new());
@@ -549,6 +600,19 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
     if let Some(inst) = inst {
         match msg {
             WM_CLOSE => { inst.close_editor(); return 0; }
+            0x0046 => { // about to move or change size, whatever the reason: not past the edge of the studio
+                let p = &mut *(l as *mut WindowPos);
+                if p.flags & 3 != 3 {
+                    if let Some(b) = studio(GetWindow(hwnd, 4)) {
+                        let mut r = Rect::default();
+                        GetWindowRect(hwnd, &mut r);
+                        let (x, y) = if p.flags & 2 != 0 { (r.l, r.t) } else { (p.x, p.y) };
+                        let (w, h) = if p.flags & 1 != 0 { (r.r - r.l, r.b - r.t) } else { (p.w, p.h) };
+                        let to = inside(&b, x, y, w, h);
+                        if to != (x, y) { (p.x, p.y) = to; p.flags &= !2; }
+                    }
+                }
+            }
             WM_SIZE if w != 1 => { // 1 = minimised
                 let mut r = Rect::default();
                 GetClientRect(hwnd, &mut r);
@@ -560,6 +624,10 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                 let win = &mut *(l as *mut Rect);
                 let f = Frame::of(hwnd);
                 let (fw, fh) = (f.side * 2, f.bar + f.side);
+                if let Some(b) = studio(GetWindow(hwnd, 4)) { // the dragged edge stops at the edge of the studio
+                    if matches!(w, 1 | 4 | 7) { win.l = win.l.max(b.l) } else if matches!(w, 2 | 5 | 8) { win.r = win.r.min(b.r.max(win.l + fw + 60)) }
+                    if matches!(w, 3 | 4 | 5) { win.t = win.t.max(b.t) } else if matches!(w, 6 | 7 | 8) { win.b = win.b.min(b.b.max(win.t + fh + 60)) }
+                }
                 let (cw, ch) = inst.plug.editor_fit(win.r - win.l - fw, win.b - win.t - fh);
                 if matches!(w, 1 | 4 | 7) { win.l = win.r - cw - fw } else { win.r = win.l + cw + fw }
                 if matches!(w, 3 | 4 | 5) { win.t = win.b - ch - fh } else { win.b = win.t + ch + fh }

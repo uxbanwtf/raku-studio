@@ -15,10 +15,10 @@ try { APP_VERSION = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'pack
 let vstNative = null;
 let vstNativeError = '';
 try {
-  // the highest number wins (an update can't overwrite one that is in use)
+  // raku_engine.node is the current one; numbered ones are left over from older versions
   const dir = path.join(__dirname, '..', 'native');
   const newest = fs.readdirSync(dir).filter((f) => /^raku_engine.*\.node$/.test(f))
-    .map((f) => ({ f, n: +(f.match(/(\d+)\.node$/)?.[1] || 0), t: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.n - a.n || b.t - a.t)[0];
+    .map((f) => ({ f, n: +(f.match(/(\d+)\.node$/)?.[1] || 0), t: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => (b.f === 'raku_engine.node') - (a.f === 'raku_engine.node') || b.n - a.n || b.t - a.t)[0];
   vstNative = require(path.join(dir, newest ? newest.f : 'raku_engine.node'));
 } catch (err) {
   vstNativeError = err.message;
@@ -245,6 +245,8 @@ function createWindow() {
   const sayMax = () => win.webContents.send('win:max', win.isMaximized());
   win.on('maximize', sayMax);
   win.on('unmaximize', sayMax);
+  // plugin windows stay inside this one and move along with it
+  for (const what of ['move', 'resize', 'maximize', 'unmaximize', 'restore']) win.on(what, () => { rtEngine?.followStudio?.(); });
 
   // unsaved-changes guard: renderer keeps us posted via app:dirty
   let forceQuit = false;
@@ -306,7 +308,7 @@ ipcMain.on('win:do', (_e, what) => {
 });
 
 const GITHUB = 'uxb4n/raku-studio', BRANCH = 'main'; // where updates come from
-const BUILT_ON = '1dd387dfac6e3dae2dea2714d0b460e997688593'; // a change that is certainly in this copy
+const BUILT_ON = '17947b776364dd35dd5d247fe67e69aa3193400f'; // a change that is certainly in this copy
 const PROJECT_DIR_NAME = 'Raku Studio';        // where projects live now
 const LEGACY_DIR_NAME = 'LocalDAW Projects';   // older installs — still listed
 const sanitize = (name) =>
